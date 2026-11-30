@@ -1101,10 +1101,11 @@ _INTERNATIONAL_COPY_FIELDS = (
 def _ensure_international_defaults(customer_name, local_rule_name):
 	"""A customer's International (stored "Import/Export") rates default to
 	their Local rates: the first time Local billing is set and no International
-	set exists yet, copy it across. After that the two sets are independent —
-	International is edited on its own via Set Billing -> Journey Type, and later
-	Local changes never overwrite it. The copy goes through the normal approval
-	gate like any other rule."""
+	set exists yet, copy it across. After that International keeps following
+	Local (each Local approval copies the terms over) until it is saved with
+	different terms via Set Billing -> Journey Type — see
+	seal_billing_rate.sync_import_export_with_local. The copy goes through the
+	normal approval gate like any other rule."""
 	expected_name = _customer_rule_name(customer_name)
 	if frappe.db.exists(
 		"Seal Billing Rate",

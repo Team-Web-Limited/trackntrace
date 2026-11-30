@@ -98,13 +98,40 @@ def _approved_local_with_same_terms(doc):
 	return None
 
 
+def latest_local_rate(billing_rule_name, approval_status=None):
+	"""The newest active Local rate under a customer's rule name, or None."""
+	filters = {"billing_rule_name": billing_rule_name, "journey_type": ["!=", "Import/Export"], "active": 1}
+	if approval_status:
+		filters["approval_status"] = approval_status
+	rows = frappe.get_all(
+		"Seal Billing Rate", filters=filters, fields=["name", *TERM_FIELDS], order_by="creation desc", limit=1
+	)
+	return rows[0] if rows else None
+
+
 class SealBillingRate(Document):
 	def validate(self):
 		self.set_period_days_from_range()
 		self.validate_pricing()
 		self.validate_single_global_default()
 		self.validate_approval_status()
+		self.set_own_terms()
 		self.approve_if_same_as_local()
+
+	def set_own_terms(self):
+		"""An International rate follows its Local rate until someone saves it with
+		different terms; saving it with the Local terms makes it follow again.
+		Saves that leave the terms alone keep whatever the checkbox says."""
+		if self.journey_type != "Import/Export":
+			self.own_terms = 0
+			return
+		if self.flags.following_local:
+			return
+		previous = self.get_doc_before_save()
+		if previous and _same_terms(previous, self):
+			return
+		local = latest_local_rate(self.billing_rule_name)
+		self.own_terms = 0 if local and _same_terms(self, local) else 1
 
 	def approve_if_same_as_local(self):
 		"""An Import/Export rate with the same terms as its approved Local rate is
@@ -272,6 +299,7 @@ def approve_seal_billing_rate(name, remarks=None):
 	finally:
 		frappe.flags.in_import = False
 	approve_matching_import_export(doc)
+	sync_import_export_with_local(doc)
 	_activate_replacement_assignments(doc)
 	frappe.db.commit()
 	_notify_rule_owner_decision(doc, approved=True)
@@ -357,6 +385,39 @@ def approve_matching_import_export(local_doc):
 			frappe.flags.in_import = False
 		approved.append(name)
 	return approved
+
+
+def sync_import_export_with_local(local_doc):
+	"""Local rate just approved: copy its terms onto the Import/Export sibling(s)
+	still following it, approved along with it. Run at approval, not on save, so
+	International never bills on terms Finance hasn't approved for Local."""
+	if (local_doc.journey_type or "Local") != "Local" or not local_doc.billing_rule_name:
+		return []
+	synced = []
+	for name in frappe.get_all(
+		"Seal Billing Rate",
+		filters={"billing_rule_name": local_doc.billing_rule_name, "journey_type": "Import/Export",
+			"own_terms": 0, "active": 1},
+		pluck="name",
+	):
+		doc = frappe.get_doc("Seal Billing Rate", name)
+		if _same_terms(doc, local_doc) and doc.approval_status == "Approved":
+			continue
+		for field in TERM_FIELDS:
+			doc.set(field, local_doc.get(field))
+		doc.flags.approval_action = True
+		doc.flags.following_local = True
+		doc.approval_status = "Approved"
+		doc.approved_by = frappe.session.user
+		doc.approved_on = now_datetime()
+		doc.approval_remarks = SAME_AS_LOCAL_REMARK
+		frappe.flags.in_import = True
+		try:
+			doc.save(ignore_permissions=True)
+		finally:
+			frappe.flags.in_import = False
+		synced.append(name)
+	return synced
 
 
 def _rule_summary_lines(doc):

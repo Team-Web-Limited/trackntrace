@@ -11,6 +11,7 @@
   "billing_rule_name",
   "billing_type",
   "journey_type",
+  "own_terms",
   "rate_type",
   "computation_method",
   "active",
@@ -68,6 +69,14 @@
    "in_list_view": 1,
    "label": "Journey Type",
    "options": "Local\nImport/Export"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.journey_type=='Import/Export'",
+   "description": "Ticked when International has its own terms. Untick to have it follow the Local rate again from the next Local approval.",
+   "fieldname": "own_terms",
+   "fieldtype": "Check",
+   "label": "Set Separately from Local"
   },
   {
    "description": "Flat Rate: one fixed charge per journey (per seal), whatever its length. Non-Flat Rate: day-tiered — a Subscription bills First Period Amount per started period; a Leasing rule First Period Amount + Extra Day Rate per extra day. A Leasing rule with no Rate Type is Non-Flat Rate. Set from Current Customer List → Set Billing.",
@@ -248,7 +257,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-26 12:00:00.000000",
+ "modified": "2026-11-30 13:30:00.000000",
  "modified_by": "Administrator",
  "module": "Tnt Seal Management",
  "name": "Seal Billing Rate",
