@@ -302,7 +302,11 @@ doc_events = {
 		# on_change (not on_update) so it also catches the db_set-only status flip
 		# ERPNext does when a Payment Entry is reconciled against the invoice.
 		"on_change": "tnt_seal_management.tnt_seal_management.doctype.seal_journey.seal_journey.sync_billing_from_sales_invoice",
-		"validate": "tnt_seal_management.vehicle_links.validate_vehicle_links",
+		"validate": [
+			"tnt_seal_management.vehicle_links.validate_vehicle_links",
+			# VAT-inclusive foreign-currency invoices that are a cent out (see inclusive_tax_rounding.py).
+			"tnt_seal_management.inclusive_tax_rounding.absorb_rounding_gap",
+		],
 	},
 	# Vehicle rows must name an existing Vehicle (see vehicle_links.py).
 	"Quotation": {
