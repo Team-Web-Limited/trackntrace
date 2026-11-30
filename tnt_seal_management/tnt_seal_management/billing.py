@@ -123,12 +123,21 @@ def get_booking_block_reason(customer, on_date=None):
 			fields=["billing_rule", "effective_from", "effective_to"],
 			order_by="priority desc, modified desc",
 		)
+		out_of_range = None  # the customer's own rule, dated so it misses this booking
 		for row in rows:
-			if not row.billing_rule or not _date_valid(row.effective_from, row.effective_to, on_date):
+			if not row.billing_rule:
+				continue
+			if not _date_valid(row.effective_from, row.effective_to, on_date):
+				out_of_range = out_of_range or row
 				continue
 			if _rule_is_usable(row.billing_rule):
 				return None
 			unusable = unusable or row.billing_rule
+		# The customer has their own rule, but its dates start after or end before
+		# this booking. Without this the journey would quietly bill at the customer
+		# group's or the global default rate. Finance updates the dates first.
+		if assignment_type == "Customer" and out_of_range and not unusable:
+			return _out_of_range_reason(customer, out_of_range, on_date)
 
 	# The global default only covers a customer with no billing assigned at all.
 	# A customer whose own rule is pending, rejected or inactive must not slip
@@ -154,6 +163,19 @@ def get_booking_block_reason(customer, on_date=None):
 		"{0} has no billing set up for {1}. A journey approved now could not be billed. "
 		"Use Set Billing on this customer and approve it before approving this booking."
 	).format(customer, frappe.utils.formatdate(on_date))
+
+
+def _out_of_range_reason(customer, row, on_date):
+	label = frappe.db.get_value("Seal Billing Rate", row.billing_rule, "billing_rule_name") or row.billing_rule
+	fmt = frappe.utils.formatdate
+	if row.effective_from and getdate(row.effective_from) > on_date:
+		when = _("starts on {0}").format(fmt(row.effective_from))
+	else:
+		when = _("ended on {0}").format(fmt(row.effective_to))
+	return _(
+		"{0}'s billing rule {1} {2}, so it does not cover this booking ({3}). "
+		"Update the billing dates with Set Billing and approve them, then approve this booking."
+	).format(customer, frappe.bold(label), when, fmt(on_date))
 
 
 def _is_import_export(journey_type):
