@@ -2910,6 +2910,12 @@ function _cjv_apply_period(page) {
 const CJV_PAGE_LENGTH = 50;
 
 function _cjv_load(page) {
+	const st = page.cj_state;
+	const filterKey = JSON.stringify([page.cb_system, st.from_date, st.to_date, st.customer]);
+	if (page.cj_filter_key !== filterKey) {
+		page.cj_filter_key = filterKey;
+		page.cj_selected = new Map(); // journey name -> customer
+	}
 	_cjv_set_loading(page, true);
 	frappe.call({
 		method: "tnt_seal_management.tnt_seal_management.api.completed_journeys.get_completed_journeys",
@@ -2995,6 +3001,107 @@ function _cjv_build_skeleton(page) {
 		const idx = $(this).data("idx");
 		_cjv_generate_sales_order(page, idx);
 	});
+
+	$(page.body).on("change", ".cj-select", function () {
+		const name = String($(this).data("name"));
+		if (this.checked) page.cj_selected.set(name, String($(this).data("customer")));
+		else page.cj_selected.delete(name);
+		_cjv_sync_selection(page);
+	});
+
+	$(page.body).on("change", ".cj-select-all", function () {
+		const checked = this.checked;
+		$(page.body).find(".cj-select:not(:disabled)").each(function () {
+			const name = String($(this).data("name"));
+			if (checked) page.cj_selected.set(name, String($(this).data("customer")));
+			else page.cj_selected.delete(name);
+		});
+		_cjv_sync_selection(page);
+	});
+
+	$(page.body).on("click", ".cj-clear-selection", function () {
+		page.cj_selected.clear();
+		_cjv_sync_selection(page);
+	});
+
+	$(page.body).on("click", ".cj-bill-selected", function () {
+		_cjv_bill_selected(page);
+	});
+}
+
+// ---------------------------------------------------------------------------
+// Picking journeys to bill (RECTs): one Sales Order, so one customer at a time.
+// ---------------------------------------------------------------------------
+
+function _cjv_can_pick(page) {
+	return page.cb_system === "RECTS";
+}
+
+function _cjv_select_cell_html(j, customer) {
+	const esc = frappe.utils.escape_html;
+	const open = !j.sales_order_reference && ["Pending Billing", "No Per-Journey Charge"].includes(j.billing_status);
+	const box = open
+		? `<input type="checkbox" class="cj-select" data-name="${esc(j.name)}" data-customer="${esc(customer)}" aria-label="${__("Select {0}", [esc(j.name)])}">`
+		: "";
+	return `<td class="cj-col-select">${box}</td>`;
+}
+
+function _cjv_select_header_html() {
+	return `<th class="cj-col-select"><input type="checkbox" class="cj-select-all" aria-label="${__("Select all on this page")}"></th>`;
+}
+
+function _cjv_selection_bar_html() {
+	return `
+		<div class="cj-selection-bar">
+			<span class="cj-selection-text"></span>
+			<button class="btn btn-primary btn-xs cj-bill-selected">${__("Generate Sales Order for selected")}</button>
+			<button class="btn btn-default btn-xs cj-clear-selection">${__("Clear")}</button>
+		</div>
+	`;
+}
+
+function _cjv_sync_selection(page) {
+	const selected = page.cj_selected;
+	const customer = selected.size ? selected.values().next().value : null;
+	const $boxes = $(page.body).find(".cj-select");
+
+	// Once a journey is ticked, only that customer's journeys can join it.
+	$boxes.each(function () {
+		const other = customer !== null && String($(this).data("customer")) !== customer;
+		this.checked = selected.has(String($(this).data("name")));
+		this.disabled = other;
+		this.title = other ? __("A Sales Order covers one customer. Clear the selection to pick another.") : "";
+	});
+
+	const $enabled = $boxes.filter(":not(:disabled)");
+	const onPage = new Set($enabled.map((i, el) => String($(el).data("customer"))).get());
+	const ticked = $enabled.filter(":checked").length;
+	$(page.body).find(".cj-select-all")
+		.prop("disabled", !$enabled.length || onPage.size > 1)
+		.prop("checked", $enabled.length > 0 && ticked === $enabled.length)
+		.prop("indeterminate", ticked > 0 && ticked < $enabled.length);
+
+	const text = !selected.size
+		? __("Tick journeys to bill only those.")
+		: selected.size === 1
+		? __("1 journey selected for {0}", [frappe.utils.escape_html(customer)])
+		: __("{0} journeys selected for {1}", [selected.size, frappe.utils.escape_html(customer)]);
+	$(page.body).find(".cj-selection-text").html(text);
+	$(page.body).find(".cj-bill-selected, .cj-clear-selection").toggle(selected.size > 0);
+}
+
+function _cjv_bill_selected(page) {
+	const names = [...page.cj_selected.keys()];
+	if (!names.length) return;
+	const customer = page.cj_selected.values().next().value;
+	const message = __("Generate a Sales Order for {0} selected journey(s) of {1}? Recurring subscription fees are not included.", [
+		names.length,
+		frappe.utils.escape_html(customer),
+	]);
+
+	frappe.confirm(message, () => {
+		_cjv_submit_sales_order(page, { customer, journey_names: JSON.stringify(names), system: page.cb_system });
+	});
 }
 
 function _cjv_render(page, data) {
@@ -3019,21 +3126,22 @@ function _cjv_render(page, data) {
 
 	if (customers.length === 1) {
 		// One customer: their detailed card (summary, charges, Sales Order, export).
-		cardsHtml = _cjv_customer_card_html(customers[0], 0);
+		cardsHtml = _cjv_customer_card_html(customers[0], 0, _cjv_can_pick(page));
 	} else {
 		// All (or several customers): one list of the seal journeys, with the
 		// grand-total summary below it.
 		let g = data.grand_total;
 		summaryHtml = g ? _cjv_summary_cards_html(g, customers.length, false) : "";
-		cardsHtml = _cjv_all_journeys_html(data);
+		cardsHtml = _cjv_all_journeys_html(data, _cjv_can_pick(page));
 	}
 
 	$(page.body).find(".cj-cards").html(cardsHtml + summaryHtml);
+	_cjv_sync_selection(page);
 }
 
 // One table of the seal journeys across the matching customers, a page of
 // CJV_PAGE_LENGTH at a time (the server pages it).
-function _cjv_all_journeys_html(data) {
+function _cjv_all_journeys_html(data, canPick) {
 	const esc = frappe.utils.escape_html;
 	const journeys = data.rows || [];
 	if (!journeys.length) {
@@ -3041,15 +3149,19 @@ function _cjv_all_journeys_html(data) {
 	}
 	const rows = journeys
 		.map((j) =>
-			_cjv_journey_row_html(j).replace(/<tr[^>]*>/, (tr) => `${tr}<td class="cj-col-customer">${esc(j.customer)}</td>`)
+			_cjv_journey_row_html(j).replace(/<tr[^>]*>/, (tr) =>
+				`${tr}${canPick ? _cjv_select_cell_html(j, j.customer) : ""}<td class="cj-col-customer">${esc(j.customer)}</td>`
+			)
 		)
 		.join("");
 	return `
 		<section class="cj-card">
+			${canPick ? _cjv_selection_bar_html() : ""}
 			<div class="cj-table-wrap">
 				<table class="cj-table">
 					<thead>
 						<tr>
+							${canPick ? _cjv_select_header_html() : ""}
 							<th>${__("Customer")}</th>
 							<th>${__("Journey")}</th>
 							<th>${__("Container/Truck #")}</th>
@@ -3119,9 +3231,14 @@ function _cjv_render_overview(page, customers, grand_total) {
 	}
 }
 
-function _cjv_customer_card_html(c, idx) {
+function _cjv_customer_card_html(c, idx, canPick) {
 	const esc = frappe.utils.escape_html;
-	const rows = c.journeys.map(_cjv_journey_row_html).join("");
+	const rows = c.journeys
+		.map((j) => {
+			const row = _cjv_journey_row_html(j);
+			return canPick ? row.replace(/<tr[^>]*>/, (tr) => `${tr}${_cjv_select_cell_html(j, c.customer)}`) : row;
+		})
+		.join("");
 	const is_all_billed = c.journeys.length > 0 && c.journeys.every(j => j.sales_order_reference);
 	const btn_so = is_all_billed
 		? `<button class="cj-generate-so-btn" disabled style="background-color: #cbd5e1; color: #64748b; border: 1px solid #cbd5e1; cursor: not-allowed; pointer-events: none;">${__("Billed")}</button>`
@@ -3148,11 +3265,13 @@ function _cjv_customer_card_html(c, idx) {
 				</div>
 			</header>
 
+			${canPick && c.journeys.length ? _cjv_selection_bar_html() : ""}
 			${c.journeys.length ? `
 			<div class="cj-table-wrap">
 				<table class="cj-table">
 					<thead>
 						<tr>
+							${canPick ? _cjv_select_header_html() : ""}
 							<th>${__("Journey")}</th>
 							<th>${__("Container/Truck #")}</th>
 							<th>${__("Origin")}</th>
@@ -3412,7 +3531,7 @@ function _cjv_export_pdf(page, idx) {
 	if (!c) return;
 
 	const $cardClone = $(page.body).find(`#cj-card-${idx}`).clone();
-	$cardClone.find(".cj-col-seal, .cj-col-departure, .cj-col-retrieval").remove();
+	$cardClone.find(".cj-col-select, .cj-selection-bar, .cj-col-seal, .cj-col-departure, .cj-col-retrieval").remove();
 	const cardHtml = $cardClone.prop("outerHTML");
 	const from_date_str = page.cj_state.from_date ? frappe.datetime.str_to_user(page.cj_state.from_date) : "";
 	const to_date_str = page.cj_state.to_date ? frappe.datetime.str_to_user(page.cj_state.to_date) : "";
@@ -3530,30 +3649,35 @@ function _cjv_generate_sales_order(page, idx) {
 	if (!c) return;
 
 	frappe.confirm(__("Generate Sales Order for {0}?", [frappe.utils.escape_html(c.customer)]), () => {
-		_cjv_set_loading(page, true);
-		frappe.call({
-			method: "tnt_seal_management.tnt_seal_management.api.completed_journeys.generate_sales_order",
-			args: {
-				customer: c.customer,
-				from_date: page.cj_state.from_date || null,
-				to_date: page.cj_state.to_date || null,
-				system: page.cb_system,
-			},
-			callback(r) {
-				_cjv_set_loading(page, false);
-				if (r.message) {
-					frappe.msgprint({
-						title: __("Success"),
-						indicator: "green",
-						message: __("Sales Order <a href='/app/sales-order/{0}'><b>{0}</b></a> created successfully.", [r.message])
-					});
-					_cjv_load(page);
-				}
-			},
-			error() {
-				_cjv_set_loading(page, false);
-			}
+		_cjv_submit_sales_order(page, {
+			customer: c.customer,
+			from_date: page.cj_state.from_date || null,
+			to_date: page.cj_state.to_date || null,
+			system: page.cb_system,
 		});
+	});
+}
+
+function _cjv_submit_sales_order(page, args) {
+	_cjv_set_loading(page, true);
+	frappe.call({
+		method: "tnt_seal_management.tnt_seal_management.api.completed_journeys.generate_sales_order",
+		args,
+		callback(r) {
+			_cjv_set_loading(page, false);
+			if (r.message) {
+				page.cj_selected.clear();
+				frappe.msgprint({
+					title: __("Success"),
+					indicator: "green",
+					message: __("Sales Order <a href='/app/sales-order/{0}'><b>{0}</b></a> created successfully.", [r.message])
+				});
+				_cjv_load(page);
+			}
+		},
+		error() {
+			_cjv_set_loading(page, false);
+		}
 	});
 }
 
@@ -3767,6 +3891,10 @@ function _cjv_inject_styles() {
 			text-transform: uppercase;
 		}
 		.cj-col-amount { text-align: right; }
+		.cj-table .cj-col-select { width: 34px; text-align: center; }
+		.cj-col-select input { margin: 0; cursor: pointer; }
+		.cj-col-select input:disabled { cursor: not-allowed; }
+		.cj-selection-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; }
 		.cj-pagination {
 			display: flex;
 			align-items: center;

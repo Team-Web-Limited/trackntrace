@@ -583,7 +583,7 @@ def _compute_compound_charge(compound_rules, group):
 	return total_charge, total_days
 
 
-def _build_customer_groups(journeys, customer_filter=None, system=None):
+def _build_customer_groups(journeys, customer_filter=None, system=None, include_recurring=True):
 	groups = {}
 	order = []
 	for j in journeys:
@@ -596,7 +596,7 @@ def _build_customer_groups(journeys, customer_filter=None, system=None):
 	# Recurring subscription fees (Scenarios 4-6) — billed independently of
 	# journeys, but merged into each customer's summary so the per-customer
 	# view reads as one consolidated invoice (the PDF's Scenario 6 requirement).
-	recurring_by_customer = _get_recurring_fees_by_customer(customer_filter, system)
+	recurring_by_customer = _get_recurring_fees_by_customer(customer_filter, system) if include_recurring else {}
 
 	# Surface customers who carry a recurring subscription but had no completed
 	# journeys in the period — they still owe the recurring fee.
@@ -638,8 +638,12 @@ def _build_customer_groups(journeys, customer_filter=None, system=None):
 
 
 @frappe.whitelist()
-def generate_sales_order(customer, from_date=None, to_date=None, system=None):
-	"""Generate a Sales Order for a customer's unbilled completed journeys."""
+def generate_sales_order(customer, from_date=None, to_date=None, system=None, journey_names=None):
+	"""Generate a Sales Order for a customer's unbilled completed journeys.
+
+	``journey_names`` bills only the journeys ticked on the page. Recurring
+	subscription fees are left off such an order, since a period's journeys can
+	be picked in several batches and each would charge the fee again."""
 	_require_billing_permission()
 
 	if not customer:
@@ -654,6 +658,12 @@ def generate_sales_order(customer, from_date=None, to_date=None, system=None):
 	}
 	if system:
 		conditions["system"] = ["=", "RECTs"] if system == "RECTS" else ["!=", "RECTs"]
+	picked = None
+	if journey_names is not None:
+		picked = set(frappe.parse_json(journey_names) or [])
+		if not picked:
+			frappe.throw(_("Select at least one journey to bill."))
+		conditions["name"] = ["in", list(picked)]
 	to_datetime = f"{to_date} 23:59:59" if to_date else None
 	if from_date and to_datetime:
 		conditions["completion_date_time"] = ["between", [from_date, to_datetime]]
@@ -669,13 +679,22 @@ def generate_sales_order(customer, from_date=None, to_date=None, system=None):
 		order_by="completion_date_time asc",
 	)
 
+	if picked:
+		unavailable = picked - {j["name"] for j in journeys}
+		if unavailable:
+			frappe.throw(
+				_("These journeys can no longer be billed for {0}: {1}. Refresh the page and select again.").format(
+					customer, ", ".join(sorted(unavailable))
+				)
+			)
+
 	seals_by_journey = _get_seals_by_journey([j["name"] for j in journeys])
 	for j in journeys:
 		j["container_number"] = j.get("container_number") or j.get("vehicle_plate_number")
 		j["seal_number"] = seals_by_journey.get(j["name"]) or j.get("assigned_seal")
 
 	# We reuse _build_customer_groups to calculate the total charges
-	group_data = _build_customer_groups(journeys, customer, system)
+	group_data = _build_customer_groups(journeys, customer, system, include_recurring=not picked)
 	customer_data = group_data["customers"][0] if group_data["customers"] else None
 
 	if not customer_data or (not journeys and not customer_data.get("recurring_fees")):
