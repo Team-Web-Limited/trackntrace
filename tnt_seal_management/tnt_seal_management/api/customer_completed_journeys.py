@@ -21,7 +21,10 @@ from tnt_seal_management.tnt_seal_management.api.completed_journeys import (
 
 # Journey-level fields that reference internal billing artefacts the customer
 # portal must not expose.
-_INTERNAL_JOURNEY_FIELDS = ("sales_order_reference", "billing_status")
+_INTERNAL_JOURNEY_FIELDS = (
+	"sales_order_reference", "billing_status",
+	"salesperson", "sales_person_name", "assigned_technician", "tagging_operator_name",
+)
 
 DEFAULT_PAGE_LENGTH = 15
 

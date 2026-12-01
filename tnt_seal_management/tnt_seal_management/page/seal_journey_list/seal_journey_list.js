@@ -5,6 +5,20 @@ const SJL_SYSTEMS = {
 	RECTS: { title: "RECTs Seal Journeys", dashboard: "rects" },
 };
 
+// Sales Person and Tagging Operator columns, shown on the RECTs report only.
+function _sjl_people_headers(system, width) {
+	if (system !== "RECTS") return "";
+	const attr = width ? ` width="${width}"` : "";
+	return `<th${attr}>${__("Sales Person")}</th><th${attr}>${__("Tagging Operator")}</th>`;
+}
+
+function _sjl_people_cells(j, system, dash, wrap = (v) => v) {
+	if (system !== "RECTS") return "";
+	return [j.sales_person_name, j.tagging_operator_name]
+		.map((v) => `<td>${wrap(frappe.utils.escape_html(v || dash))}</td>`)
+		.join("");
+}
+
 function _sjl_route_system() {
 	return String(frappe.get_route()[1] || "").toLowerCase() === "rects" ? "RECTS" : "TNT";
 }
@@ -202,7 +216,7 @@ function _sjl_export_pdf(page) {
 			const filterLabel = $(page.body).find(".sjl-filter-btn-label").text() || __("All Journeys");
 			const generatedOn = frappe.datetime.str_to_user(frappe.datetime.now_datetime());
 
-			const rows = journeys.map(_sjl_pdf_row_html).join("");
+			const rows = journeys.map((j) => _sjl_pdf_row_html(j, page.sjl_system)).join("");
 			const html = `
 				<html>
 					<head>
@@ -232,6 +246,7 @@ function _sjl_export_pdf(page) {
 									<th>${__("Route")}</th>
 									<th>${__("Duration")}</th>
 									<th>${__("Status")}</th>
+									${_sjl_people_headers(page.sjl_system)}
 								</tr>
 							</thead>
 							<tbody>${rows}</tbody>
@@ -273,7 +288,7 @@ function _sjl_export_excel(page) {
 	});
 }
 
-function _sjl_pdf_row_html(j) {
+function _sjl_pdf_row_html(j, system) {
 	const esc = frappe.utils.escape_html;
 	const dash = "—";
 	const routeStr = [j.origin, j.destination].filter(Boolean).join(" → ") || dash;
@@ -287,6 +302,7 @@ function _sjl_pdf_row_html(j) {
 			<td>${esc(routeStr)}</td>
 			<td>${esc(duration)}</td>
 			<td><span class="sjl-print-badge sjl-print-badge--${_sjl_status_class(j.journey_status)}">${esc(j.journey_status || __("Unknown"))}</span></td>
+			${_sjl_people_cells(j, system, dash)}
 		</tr>
 	`;
 }
@@ -404,16 +420,17 @@ function _sjl_render_table(page, journeys) {
 					<th width="15%">${__("Route")}</th>
 					<th width="15%">${__("Duration")}</th>
 					<th width="10%">${__("Status")}</th>
+					${_sjl_people_headers(page.sjl_system, "12%")}
 				</tr>
 			</thead>
 			<tbody>
-				${journeys.map(j => _sjl_row(j)).join("")}
+				${journeys.map(j => _sjl_row(j, page.sjl_system)).join("")}
 			</tbody>
 		</table>
 	`);
 }
 
-function _sjl_row(j) {
+function _sjl_row(j, system) {
 	const routeStr = [j.origin, j.destination].filter(Boolean).join(" → ") || "-";
 
 	const rawCustomer = j.customer || "-";
@@ -445,6 +462,7 @@ function _sjl_row(j) {
 					${frappe.utils.escape_html(j.journey_status || "Unknown")}
 				</span>
 			</td>
+			${_sjl_people_cells(j, system, "-", (v) => `<div class="sjl-cell-primary">${v}</div>`)}
 		</tr>
 	`;
 }

@@ -27,7 +27,7 @@ from tnt_seal_management.tnt_seal_management.api.current_customers import (
 	TAX_CATEGORY_EXEMPT,
 	TAX_CATEGORY_ZERO_RATED,
 )
-from tnt_seal_management.tnt_seal_management.api.sales_persons import sales_person_for_user
+from tnt_seal_management.tnt_seal_management.api.sales_persons import add_journey_people, sales_person_for_user
 from tnt_seal_management.tnt_seal_management.billing import resolve_customer_billing
 
 VAT_RATE = 0.16
@@ -195,7 +195,7 @@ _ALLOWED_ROLES = frozenset({
 })
 
 _FIELDS = [
-	"name", "customer", "container_number", "vehicle_plate_number", "salesperson",
+	"name", "customer", "container_number", "vehicle_plate_number", "salesperson", "assigned_technician",
 	"origin", "destination", "tagging_date_time", "arrival_date_time",
 	"untagging_completed_date_time", "completion_date_time",
 	"assigned_seal", "file_number", "days_taken", "days_taken_display",
@@ -382,6 +382,7 @@ def _fetch_journeys(from_date, to_date, customer, system=None):
 	if not journeys:
 		return []
 
+	add_journey_people(journeys)
 	seals_by_journey = _get_seals_by_journey([j["name"] for j in journeys])
 	for j in journeys:
 		# Container falls back to the vehicle plate when no container is recorded.

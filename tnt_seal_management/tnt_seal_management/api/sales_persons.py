@@ -67,6 +67,21 @@ def salesperson_users():
 	return result
 
 
+def add_journey_people(journeys):
+	"""Set ``sales_person_name`` (the booking's Salesperson) and
+	``tagging_operator_name`` (the assigned technician) on Seal Journey rows, as
+	full names, for the journey reports."""
+	fields = {"sales_person_name": "salesperson", "tagging_operator_name": "assigned_technician"}
+	users = {j.get(f) for j in journeys for f in fields.values() if j.get(f)}
+	names = dict(
+		frappe.get_all("User", filters={"name": ["in", list(users)]}, fields=["name", "full_name"], as_list=True)
+	) if users else {}
+	for j in journeys:
+		for label, field in fields.items():
+			j[label] = names.get(j.get(field)) or j.get(field)
+	return journeys
+
+
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def search_salesperson_users(doctype, txt, searchfield, start, page_len, filters):

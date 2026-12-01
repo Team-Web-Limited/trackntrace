@@ -3176,6 +3176,7 @@ function _cjv_all_journeys_html(data, canPick) {
 							<th>${__("Contact Person")}</th>
 							<th class="cj-col-departure">${__("Departure Card #")}</th>
 							<th class="cj-col-retrieval">${__("Retrieval Card #")}</th>
+							${_cjv_people_headers()}
 							<th class="cj-col-amount">${__("Amount")}</th>
 						</tr>
 					</thead>
@@ -3285,6 +3286,7 @@ function _cjv_customer_card_html(c, idx, canPick) {
 							<th>${__("Contact Person")}</th>
 							<th class="cj-col-departure">${__("Departure Card #")}</th>
 							<th class="cj-col-retrieval">${__("Retrieval Card #")}</th>
+							${_cjv_people_headers()}
 							<th class="cj-col-amount">${__("Amount")}</th>
 						</tr>
 					</thead>
@@ -3317,6 +3319,19 @@ function _cjv_recurring_html(fees) {
 			${rows}
 		</div>
 	`;
+}
+
+// Sales Person and Tagging Operator columns, shown on the RECTs report only.
+function _cjv_people_headers() {
+	if (_cb_route_system() !== "RECTS") return "";
+	return `<th>${__("Sales Person")}</th><th>${__("Tagging Operator")}</th>`;
+}
+
+function _cjv_people_cells(j) {
+	if (_cb_route_system() !== "RECTS") return "";
+	return [j.sales_person_name, j.tagging_operator_name]
+		.map((v) => `<td>${v ? frappe.utils.escape_html(v) : '<span class="cj-muted">—</span>'}</td>`)
+		.join("");
 }
 
 function _cjv_journey_row_html(j) {
@@ -3356,6 +3371,7 @@ function _cjv_journey_row_html(j) {
 			<td>${j.contact_person_name ? esc(j.contact_person_name) : dash}</td>
 			<td class="cj-col-departure">${j.departure_card_number ? esc(j.departure_card_number) : dash}</td>
 			<td class="cj-col-retrieval">${j.retrieval_card_number ? esc(j.retrieval_card_number) : dash}</td>
+			${_cjv_people_cells(j)}
 			<td class="cj-col-amount">${format_currency(j.total_charge || 0, j.currency)}</td>
 		</tr>
 	`;
@@ -3591,12 +3607,14 @@ function _cjv_export_excel(page, idx) {
 	const dt = (v) => (v ? frappe.datetime.str_to_user(v) : "");
 	const num = (v) => (v ? (Math.round(v * 100) / 100) : 0);
 
+	const people = (values) => (page.cb_system === "RECTS" ? values : []);
+
 	const data = [
 		["Customer", c.customer],
 		["Total Journeys", c.journey_count],
 		["Total Days Taken", num(c.total_days_taken)],
 		[],
-		["Journey", "Container/Truck #", "Origin", "Destination", "Tagging Date", "Arrival Date", "Un-tagging Date", "Seal Number", "File Number", "Hours/Days Taken", "Contact Person", "Departure Card #", "Retrieval Card #", "Amount"]
+		["Journey", "Container/Truck #", "Origin", "Destination", "Tagging Date", "Arrival Date", "Un-tagging Date", "Seal Number", "File Number", "Hours/Days Taken", "Contact Person", "Departure Card #", "Retrieval Card #", ...people(["Sales Person", "Tagging Operator"]), "Amount"]
 	];
 
 	c.journeys.forEach(j => {
@@ -3605,6 +3623,7 @@ function _cjv_export_excel(page, idx) {
 			dt(j.tagging_date_time), dt(j.arrival_date_time), dt(j.untagging_completed_date_time),
 			j.seal_number, j.file_number, j.days_taken_display,
 			j.contact_person_name, j.departure_card_number, j.retrieval_card_number,
+			...people([j.sales_person_name, j.tagging_operator_name]),
 			num(j.total_charge)
 		]);
 	});

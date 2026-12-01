@@ -5,11 +5,13 @@ import frappe
 from frappe import _
 from frappe.utils import cstr, today
 
+from tnt_seal_management.tnt_seal_management.api.sales_persons import add_journey_people
+
 _FIELDS = [
 	"name", "customer", "vehicle_plate_number", "container_number",
 	"origin", "destination", "journey_status",
 	"journey_start_date_time", "arrival_date_time", "completion_date_time",
-	"assigned_seal", "creation", "days_taken"
+	"assigned_seal", "creation", "days_taken", "salesperson", "assigned_technician"
 ]
 
 _DOCTYPE = "Seal Journey"
@@ -67,7 +69,7 @@ def get_seal_journey_list_data(status="All", search=None, page=1, page_length=30
 	)
 
 	return {
-		"journeys": [dict(j) for j in journeys],
+		"journeys": add_journey_people([dict(j) for j in journeys]),
 		"total": total,
 		"page": page,
 		"page_length": page_length,
@@ -87,7 +89,7 @@ def get_all_seal_journeys_for_export(status="All", search=None, system="TNT"):
 		order_by="modified desc",
 		distinct=1,
 	)
-	return [dict(j) for j in journeys]
+	return add_journey_people([dict(j) for j in journeys])
 
 
 _EXPORT_ROLES = {
@@ -136,6 +138,12 @@ _EXPORT_COLUMNS = (
 	("Status", "journey_status", 20),
 )
 
+# Shown on the RECTs report only.
+_RECTS_EXPORT_COLUMNS = (
+	("Sales Person", "sales_person_name", 24),
+	("Tagging Operator", "tagging_operator_name", 24),
+)
+
 
 @frappe.whitelist()
 def export_excel(status="All", search=None, filename=None, system="TNT"):
@@ -149,10 +157,11 @@ def export_excel(status="All", search=None, filename=None, system="TNT"):
 	if not journeys:
 		frappe.throw(_("No journeys match the current filters."))
 
-	data = [[_(label) for label, fieldname, width in _EXPORT_COLUMNS]]
+	columns = _EXPORT_COLUMNS + (_RECTS_EXPORT_COLUMNS if system == "RECTS" else ())
+	data = [[_(label) for label, fieldname, width in columns]]
 	for journey in journeys:
 		row = []
-		for label, fieldname, width in _EXPORT_COLUMNS:
+		for label, fieldname, width in columns:
 			value = journey.get(fieldname)
 			if fieldname == "days_taken" and value:
 				value = round(float(value), 1)
@@ -162,7 +171,7 @@ def export_excel(status="All", search=None, filename=None, system="TNT"):
 	xlsx_file = make_xlsx(
 		data,
 		"Seal Journeys",
-		column_widths=[width for label, fieldname, width in _EXPORT_COLUMNS],
+		column_widths=[width for label, fieldname, width in columns],
 	)
 
 	filename = filename or f"Seal Journey Report - {today()}"
