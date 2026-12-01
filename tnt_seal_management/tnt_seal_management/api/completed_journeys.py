@@ -909,6 +909,11 @@ def _sum_summaries(summaries):
 	distinct_currencies = {s["currency"] for s in summaries if s["currency"]}
 	mixed_currency = any(s.get("mixed_currency") for s in summaries) or len(distinct_currencies) > 1
 
+	payable_by_currency = {}
+	for s in summaries:
+		for code, amount in s["payable_by_currency"].items():
+			payable_by_currency[code] = payable_by_currency.get(code, 0) + amount
+
 	return {
 		"normal_charges": sum(s["normal_charges"] for s in summaries),
 		"extra_charges": sum(s["extra_charges"] for s in summaries),
@@ -925,6 +930,7 @@ def _sum_summaries(summaries):
 		"total_payable": total_cost + vat,
 		"currency": None if mixed_currency else next(iter(distinct_currencies), None),
 		"mixed_currency": mixed_currency,
+		"payable_by_currency": payable_by_currency,
 	}
 
 
@@ -1041,6 +1047,23 @@ def _billing_summary(group, recurring=None, tax_category=None, compound_rules=No
 	currencies = {j.get("currency") for j in group if j.get("currency")}
 	currencies.update(f.get("currency") for f in recurring if f.get("currency"))
 	mixed_currency = len(currencies) > 1
+	currency = None if mixed_currency else next(iter(currencies), None)
+
+	# A journey or fee with no currency recorded counts in the site's default one.
+	default_currency = frappe.db.get_default("currency") or ""
+	if mixed_currency:
+		payable_by_currency = {}
+		for code in sorted(currencies | {default_currency}):
+			journeys = [j for j in group if (j.get("currency") or default_currency) == code]
+			cost = (
+				sum(flt(j.get("total_charge")) + flt(j.get("extra_billing_amount")) for j in journeys)
+				+ sum(flt(f["amount"]) for f in recurring if (f.get("currency") or default_currency) == code)
+				+ _compute_compound_charge(compound_rules, journeys)[0]
+			)
+			if cost:
+				payable_by_currency[code] = cost * (1 + vat_rate)
+	else:
+		payable_by_currency = {currency or default_currency: total_payable} if total_payable else {}
 
 	return {
 		"normal_charges": normal_charges,
@@ -1057,8 +1080,9 @@ def _billing_summary(group, recurring=None, tax_category=None, compound_rules=No
 		"vat_rate": vat_rate,
 		"vat": vat,
 		"total_payable": total_payable,
-		"currency": None if mixed_currency else next(iter(currencies), None),
+		"currency": currency,
 		"mixed_currency": mixed_currency,
+		"payable_by_currency": payable_by_currency,
 	}
 
 @frappe.whitelist()

@@ -3210,8 +3210,11 @@ function _cjv_all_journeys_pagination(data) {
 function _cjv_render_overview(page, customers, grand_total) {
 	const totalJourneys = customers.reduce((sum, c) => sum + c.journey_count, 0);
 	const summary = grand_total || (customers[0] && customers[0].summary) || {};
-	const totalPayable = summary.total_payable || 0;
-	const currencyNote = summary.mixed_currency ? ` <span class="cj-muted">(${__("mixed currencies")})</span>` : "";
+	// Amounts in different currencies are never added together: one total each.
+	const byCurrency = Object.entries(summary.payable_by_currency || {});
+	const total = byCurrency.length
+		? byCurrency.map(([currency, amount]) => format_currency(amount, currency || undefined)).join(" + ")
+		: format_currency(0, summary.currency);
 
 	const html = `
 		<div class="cj-stat-card">
@@ -3224,7 +3227,7 @@ function _cjv_render_overview(page, customers, grand_total) {
 		</div>
 		<div class="cj-stat-card cj-stat--green">
 			<div class="cj-stat-label">${__("Total")}</div>
-			<div class="cj-stat-value">${format_currency(totalPayable, summary.currency)}${currencyNote}</div>
+			<div class="cj-stat-value">${total}</div>
 		</div>
 	`;
 	if (page.cj_stats_bar) {
