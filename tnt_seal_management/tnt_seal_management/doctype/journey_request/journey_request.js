@@ -886,7 +886,7 @@ function _journey_request_add_seals_grid_button(frm) {
 	if (!isTech && !_jr_is_rects_clerk(frm)) return;
 
 	frm.add_custom_button(frm.doc.system === "RECTs" ? __("Submit") : __("Submit to Control Room"), () => {
-		const incomplete = (frm.doc.pre_tagging_checklist || []).some((row) => !row.completed);
+		const incomplete = frm.doc.system !== "RECTs" && (frm.doc.pre_tagging_checklist || []).some((row) => !row.completed);
 		if (incomplete) {
 			frappe.msgprint({
 				message: __(

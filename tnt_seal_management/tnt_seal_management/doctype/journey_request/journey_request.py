@@ -994,7 +994,7 @@ def submit_to_control_room(docname, vehicle_rows=None):
 			_("Select the {0} before submitting to the Control Room.").format(_(" and ").join(missing_route)),
 			title=_("Route Required"),
 		)
-	if not doc.departure_card_number:
+	if doc.system != "RECTs" and not doc.departure_card_number:
 		frappe.throw(
 			_("Enter the Departure Card Number before submitting to the Control Room."),
 			title=_("Departure Card Number Required"),
@@ -1007,7 +1007,7 @@ def submit_to_control_room(docname, vehicle_rows=None):
 			_("Select the Tag Operator (Assigned Technician) before submitting."),
 			title=_("Tag Operator Required"),
 		)
-	if doc.pre_tagging_checklist and any(not row.completed for row in doc.pre_tagging_checklist):
+	if doc.system != "RECTs" and doc.pre_tagging_checklist and any(not row.completed for row in doc.pre_tagging_checklist):
 		frappe.throw(
 			_("Complete every item on the Pre-Tagging Checklist before submitting to the Control Room."),
 			title=_("Pre-Tagging Checklist Incomplete"),

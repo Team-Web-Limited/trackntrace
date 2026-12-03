@@ -211,7 +211,8 @@
   {
    "fieldname": "jr_row_3b_section",
    "fieldtype": "Section Break",
-   "label": "Departure Documentation"
+   "label": "Departure Documentation",
+   "depends_on": "eval:doc.system!='RECTs'"
   },
   {
    "fieldname": "file_number",
@@ -244,6 +245,7 @@
    "fieldname": "pre_tagging_checklist",
    "fieldtype": "Table",
    "label": "Pre-Tagging Checklist",
+   "depends_on": "eval:doc.system!='RECTs'",
    "options": "Pre Tagging Checklist Item",
    "cannot_add_rows": 1,
    "cannot_delete_rows": 1
