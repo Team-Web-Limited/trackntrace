@@ -2334,6 +2334,7 @@ def get_journey_request_list(
 		fields=[
 			"name",
 			"client_name",
+			"job_order",
 			"vehicle",
 			"entry_number",
 			"container_number",
@@ -2351,6 +2352,7 @@ def get_journey_request_list(
 		limit_page_length=page_length,
 	)
 	_attach_vehicle_details(requests)
+	_attach_booking_phone(requests)
 	_attach_seal_serial_numbers(requests)
 
 	total_result = frappe.get_list(
@@ -2395,6 +2397,7 @@ def get_all_journey_requests_for_export(search=None, status=None, from_date=None
 		fields=[
 			"name",
 			"client_name",
+			"job_order",
 			"vehicle",
 			"entry_number",
 			"origin",
@@ -2407,6 +2410,7 @@ def get_all_journey_requests_for_export(search=None, status=None, from_date=None
 		limit_page_length=0,
 	)
 	_attach_vehicle_details(requests)
+	_attach_booking_phone(requests)
 	_attach_seal_serial_numbers(requests)
 	return requests
 
@@ -2583,6 +2587,37 @@ def _attach_route_names(requests):
 				r[f] = names.get(r[f]) or r[f]
 			elif r.get("name") in typed:
 				r[f] = typed[r["name"]].get(f"{f}_location")
+
+
+def _attach_booking_phone(requests):
+	"""Set request.phone to the contact person phone of the Tagging Booking
+	behind each request's PCB Job Order."""
+	job_orders = list({r.job_order for r in requests if r.get("job_order")})
+	if not job_orders:
+		return
+	booking_by_job = dict(
+		frappe.get_all(
+			"PCB Job Order",
+			filters={"name": ["in", job_orders]},
+			fields=["name", "tagging_booking"],
+			as_list=True,
+		)
+	)
+	bookings = [b for b in booking_by_job.values() if b]
+	phone_by_booking = (
+		dict(
+			frappe.get_all(
+				"Tagging Booking",
+				filters={"name": ["in", bookings]},
+				fields=["name", "contact_person_phone"],
+				as_list=True,
+			)
+		)
+		if bookings
+		else {}
+	)
+	for request in requests:
+		request.phone = phone_by_booking.get(booking_by_job.get(request.get("job_order")))
 
 
 def _attach_vehicle_details(requests):

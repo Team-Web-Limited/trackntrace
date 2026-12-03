@@ -38,6 +38,7 @@ frappe.ui.form.on("Seal Journey", {
 		_apply_arrival_field_locks(frm);
 		if (!frm.is_new()) {
 			_add_arrival_workflow_buttons(frm);
+			_add_backdate_tagging_button(frm);
 			_render_lifecycle(frm);
 			_add_source_doc_buttons(frm);
 		}
@@ -280,6 +281,38 @@ function _apply_arrival_field_locks(frm) {
 	for (const fieldname of SJ_ARRIVAL_CONFIRMATION_FIELDS) {
 		frm.set_df_property(fieldname, "read_only", unlocked ? 0 : 1);
 	}
+}
+
+function _add_backdate_tagging_button(frm) {
+	const allowed = ["System Manager", "Operations Control Room", "Management", "Managing Director"];
+	if (!allowed.some((r) => frappe.user.has_role(r)) || !frm.doc.tagging_date_time) return;
+	frm.add_custom_button(
+		__("Change Tagging Date"),
+		() => {
+			frappe.prompt(
+				[
+					{
+						fieldname: "tagging_date_time",
+						fieldtype: "Datetime",
+						label: __("Tagging Date and Time"),
+						default: frm.doc.tagging_date_time,
+						reqd: 1,
+					},
+					{ fieldname: "reason", fieldtype: "Small Text", label: __("Reason"), reqd: 1 },
+				],
+				(v) =>
+					frappe.call({
+						method: SJ_METHOD("backdate_tagging"),
+						args: { docname: frm.doc.name, ...v },
+						freeze: true,
+						callback: () => frm.reload_doc(),
+					}),
+				__("Change Tagging Date"),
+				__("Update")
+			);
+		},
+		__("Actions")
+	);
 }
 
 function _add_arrival_workflow_buttons(frm) {

@@ -1150,6 +1150,56 @@ def _attach_journey_list_details(journeys):
 		del j.seal_devices
 
 
+BACKDATE_TAGGING_ROLES = {"System Manager", "Operations Control Room", "Management", "Managing Director"}
+
+
+@frappe.whitelist()
+def backdate_tagging(docname, tagging_date_time, reason):
+	"""Correct a Seal Journey's tagging date/time after the fact.
+
+	The Seal Journey's Tagging Date and Time is mirrored from the Journey Request
+	(or its vehicle row), so the correction is written at the source and the
+	mirror is refreshed, otherwise the next sync would overwrite it. The change is
+	recorded as a comment on both documents."""
+	if not BACKDATE_TAGGING_ROLES & set(frappe.get_roles()):
+		frappe.throw(_("You are not permitted to change the tagging date."), frappe.PermissionError)
+	if not (reason or "").strip():
+		frappe.throw(_("A reason is required to change the tagging date."))
+
+	new_dt = get_datetime(tagging_date_time)
+	if new_dt > now_datetime():
+		frappe.throw(_("Tagging date and time cannot be in the future."))
+
+	sj = frappe.db.get_value(
+		"Seal Journey", docname, ["name", "journey_request", "tagging_date_time"], as_dict=True
+	)
+	if not sj:
+		frappe.throw(_("Seal Journey {0} not found.").format(docname))
+	if not sj.journey_request or not sj.tagging_date_time:
+		frappe.throw(_("This journey has not been tagged yet; there is no tagging date to change."))
+
+	vehicle_row = journey_vehicle_row(sj.journey_request, docname)
+	if vehicle_row and frappe.db.get_value(
+		"Journey Request Vehicle", vehicle_row.name, "actual_tagging_date_time"
+	):
+		frappe.db.set_value(
+			"Journey Request Vehicle", vehicle_row.name, "actual_tagging_date_time", new_dt
+		)
+	else:
+		frappe.db.set_value("Journey Request", sj.journey_request, "actual_tagging_date_time", new_dt)
+	frappe.db.set_value("Seal Journey", docname, "tagging_date_time", new_dt)
+
+	msg = _("Tagging date changed from {0} to {1}. Reason: {2}").format(
+		sj.tagging_date_time, new_dt, reason.strip()
+	)
+	for doctype, name in (("Seal Journey", docname), ("Journey Request", sj.journey_request)):
+		frappe.get_doc(
+			{"doctype": "Comment", "comment_type": "Info", "reference_doctype": doctype,
+			 "reference_name": name, "content": msg}
+		).insert(ignore_permissions=True)
+	return str(new_dt)
+
+
 @frappe.whitelist()
 def start_untagging(docname):
 	_ensure_control_room_role()

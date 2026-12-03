@@ -295,6 +295,7 @@ function _jrl_export_pdf(page) {
 								<tr>
 									<th>${__("Status")}</th>
 									<th>${__("Client Name")}</th>
+									<th>${__("Phone")}</th>
 									<th>${__("Vehicle")}</th>
 									<th>${__("Entry Number")}</th>
 									<th>${__("Seal Serial Number(s)")}</th>
@@ -351,6 +352,7 @@ function _jrl_pdf_row_html(request) {
 		<tr>
 			<td><span class="jrl-print-badge jrl-print-badge--${_jrl_status_class(request.journey_request_status)}">${esc(request.journey_request_status || dash)}</span></td>
 			<td>${esc(request.client_name || dash)}</td>
+			<td>${esc(request.phone || dash)}</td>
 			<td>${esc(request.vehicle || dash)}</td>
 			<td>${esc(request.entry_number || dash)}</td>
 			<td>${esc(request.seal_serial_numbers || dash)}</td>
@@ -437,6 +439,7 @@ function _jrl_render_table(page, requests) {
 			<thead><tr>
 				<th>${__("Status")}</th>
 				<th>${__("Client Name")}</th>
+				<th>${__("Phone")}</th>
 				<th>${__("Vehicle")}</th>
 				<th>${__("Entry Number")}</th>
 				<th>${__("Seal Serial Number(s)")}</th>
@@ -497,6 +500,7 @@ function _jrl_row_html(request) {
 		<tr class="jrl-row" data-name="${frappe.utils.escape_html(request.name)}">
 			<td><span class="jrl-badge jrl-badge--${_jrl_status_class(request.journey_request_status)}">${frappe.utils.escape_html(request.journey_request_status || "—")}</span></td>
 			<td>${clientHtml}</td>
+			<td>${frappe.utils.escape_html(request.phone || "—")}</td>
 			<td>${vehicleHtml}</td>
 			<td>${frappe.utils.escape_html(request.entry_number || "—")}</td>
 			<td>${sealHtml}</td>
