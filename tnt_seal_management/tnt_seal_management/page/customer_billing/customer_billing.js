@@ -3369,13 +3369,12 @@ function _cjv_all_journeys_pagination(data) {
 	`;
 }
 
-// The header slot holds a button that opens the grand total as a modal. It only
-// exists when several customers are listed; one customer's card has its own Charges.
+// The header slot holds a Summary button that opens the totals as a modal: the
+// grand total across customers, or the one customer's own totals.
 function _cjv_render_overview(page, customers, grand_total) {
-	const html =
-		customers.length > 1 && grand_total
-			? `<button class="cj-grand-total-btn">${__("Grand Total Summary")}</button>`
-			: "";
+	const html = customers.length
+		? `<button class="cj-grand-total-btn">${__("Summary")}</button>`
+		: "";
 	if (page.cj_stats_bar) {
 		page.cj_stats_bar.html(html);
 	}
@@ -3384,15 +3383,22 @@ function _cjv_render_overview(page, customers, grand_total) {
 function _cjv_show_grand_total(page) {
 	const data = page.cj_data || {};
 	const customers = data.customers || [];
-	if (!data.grand_total) return;
+	let body = "";
+	if (customers.length > 1 && data.grand_total) {
+		body = _cjv_summary_cards_html(data.grand_total, customers.length, false);
+	} else if (customers.length === 1) {
+		const c = customers[0];
+		body = _cjv_summary_cards_html({ ...c.summary, journey_count: c.journey_count }, 1, true);
+	}
+	if (!body) return;
 	const dialog = new frappe.ui.Dialog({
-		title: __("Grand Total Summary"),
+		title: __("Summary"),
 		size: "large",
 		fields: [
 			{
 				fieldtype: "HTML",
 				fieldname: "summary_html",
-				options: `<div class="cj-page" style="padding:0;background:transparent;">${_cjv_summary_cards_html(data.grand_total, customers.length, false)}</div>`,
+				options: `<div class="cj-page" style="padding:0;background:transparent;">${body}</div>`,
 			},
 		],
 	});
