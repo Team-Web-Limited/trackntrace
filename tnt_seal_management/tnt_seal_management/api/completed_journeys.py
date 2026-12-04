@@ -722,7 +722,13 @@ def generate_sales_order(customer, from_date=None, to_date=None, system=None, jo
 		# a later change to that setting must not retroactively affect a Sales
 		# Order for journeys already billed under the old currency.
 		so.currency = summary["currency"]
-	if summary.get("tax_category") and summary["tax_category"] != TAX_CATEGORY_NORMAL:
+	# The VAT itself comes from the taxes template (_apply_sales_order_taxes); the
+	# ERPNext Tax Category link is only a label, so a missing record must not block billing.
+	if (
+		summary.get("tax_category")
+		and summary["tax_category"] != TAX_CATEGORY_NORMAL
+		and frappe.db.exists("Tax Category", summary["tax_category"])
+	):
 		so.tax_category = summary["tax_category"]
 
 	if system == "RECTS":
