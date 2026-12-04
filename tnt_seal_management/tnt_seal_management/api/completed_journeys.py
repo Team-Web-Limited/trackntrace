@@ -40,6 +40,12 @@ VAT_RATE = 0.16
 BUSINESS_LINE_LEASING = "New Business - PCB - TD"
 BUSINESS_LINE_SUBSCRIPTION = "Renewal Business - PCB - TD"
 
+# RECTs billing belongs to the ECTS company: orders are created under it with its
+# own cost center and VAT account, so nobody has to switch the company by hand.
+RECTS_COMPANY = "Track and Trace ECTS"
+RECTS_COST_CENTER = "Main - TNT ECTS"
+RECTS_TAX_TEMPLATE = "Kenya Tax - TNT ECTS"
+
 # Sales Order line items for a generated order likewise follow the
 # customer's billing_type: Leasing customers bill on PCB-LEASING (their
 # per-journey day-tiered charge) / PCB-LEASING-EXTRADAYS (the extra-day
@@ -151,6 +157,30 @@ def _vat_rate_for_category(tax_category):
 	return 0.0 if tax_category in _ZERO_VAT_CATEGORIES else VAT_RATE
 
 
+def _apply_rects_sales_order_taxes(so, tax_category):
+	"""VAT rows for a RECTs order, on the ECTS company's VAT account (read from
+	its Kenya Tax template): 16% for normal customers, 0% for Tax Exempt / Zero
+	Rated. Added on top of the amount, as the billing screen shows it."""
+	template = frappe.get_doc("Sales Taxes and Charges Template", RECTS_TAX_TEMPLATE) if frappe.db.exists(
+		"Sales Taxes and Charges Template", RECTS_TAX_TEMPLATE
+	) else None
+	if not template or not template.taxes:
+		# No ECTS template to copy the VAT account from: keep the generic behaviour.
+		_apply_sales_order_taxes(so, tax_category)
+		return
+
+	zero = tax_category in _ZERO_VAT_CATEGORIES
+	for row in template.taxes:
+		so.append("taxes", {
+			"charge_type": row.charge_type,
+			"account_head": row.account_head,
+			"description": row.description or "VAT",
+			"rate": 0 if zero else row.rate,
+			"cost_center": row.cost_center or RECTS_COST_CENTER,
+			"included_in_print_rate": 0,
+		})
+
+
 def _apply_sales_order_taxes(so, tax_category):
 	"""Copy the matching Sales Taxes and Charges Template's rows onto ``so``
 	so the VAT already shown to Finance in the Completed Journeys review
@@ -218,7 +248,7 @@ _FIELDS = [
 
 
 @frappe.whitelist()
-def get_completed_journeys(from_date=None, to_date=None, customer=None, page=1, page_length=50, system=None):
+def get_completed_journeys(from_date=None, to_date=None, customer=None, page=1, page_length=50, system=None, billing=None, search=None, billing_type=None):
 	"""Return Completed journeys grouped by customer (only customers with a
 	completed journey in the period), each with a billing summary.
 	Shape: {"customers": [...], "grand_total": {...} | None}.
@@ -234,7 +264,7 @@ def get_completed_journeys(from_date=None, to_date=None, customer=None, page=1, 
 	page = max(cint(page), 1)
 	page_length = min(max(cint(page_length) or 50, 1), 200)
 
-	journeys = _fetch_journeys(from_date, to_date, customer, system)
+	journeys = _fetch_journeys(from_date, to_date, customer, system, billing, search, billing_type)
 	result = _build_customer_groups(journeys, customer, system)
 
 	# The page lists customers with at least one completed journey in the period;
@@ -356,8 +386,19 @@ def _effective_untagging_date(journey):
 	return None
 
 
-def _fetch_journeys(from_date, to_date, customer, system=None):
+def _fetch_journeys(from_date, to_date, customer, system=None, billing=None, search=None, billing_type=None):
 	conditions = {"journey_status": "Completed"}
+	# Leasing / Subscription: by the rule each journey was billed on, as the Sales Order does.
+	if billing_type in ("Leasing", "Subscription"):
+		rules = frappe.get_all("Seal Billing Rate", filters={"billing_type": billing_type}, pluck="name")
+		if not rules:
+			return []
+		conditions["billing_rule"] = ["in", rules]
+	# "Billed" = already on a Sales Order; "Unbilled" = not yet on one. Anything else = both.
+	if billing == "Billed":
+		conditions["sales_order_reference"] = ["is", "set"]
+	elif billing == "Unbilled":
+		conditions["sales_order_reference"] = ["is", "not set"]
 	if system:
 		# The PCB list leaves out RECTs journeys, and RECTs lists only its own.
 		conditions["system"] = ["=", "RECTs"] if system == "RECTS" else ["!=", "RECTs"]
@@ -390,6 +431,19 @@ def _fetch_journeys(from_date, to_date, customer, system=None):
 		# Prefer the concatenated list of journey seals; fall back to the primary seal.
 		j["seal_number"] = seals_by_journey.get(j["name"]) or j.get("assigned_seal")
 		j["untagging_completed_date_time"] = _effective_untagging_date(j)
+
+	# Free-text search over what the table shows; every word must match somewhere.
+	words = (search or "").lower().split()
+	if words:
+		keys = (
+			"name", "customer", "container_number", "origin", "destination", "seal_number", "file_number",
+			"contact_person_name", "sales_person_name", "tagging_operator_name", "sales_order_reference",
+			"departure_card_number", "retrieval_card_number",
+		)
+		journeys = [
+			j for j in journeys
+			if all(w in " ".join(str(j.get(k) or "") for k in keys).lower() for w in words)
+		]
 
 	return journeys
 
@@ -715,6 +769,8 @@ def generate_sales_order(customer, from_date=None, to_date=None, system=None, jo
 
 	so = frappe.new_doc("Sales Order")
 	so.customer = customer
+	if system == "RECTS":
+		so.company = RECTS_COMPANY
 	so.transaction_date = frappe.utils.today()
 	if summary.get("currency"):
 		# Snapshot from the journeys' own billed currency (Seal Journey.currency)
@@ -736,7 +792,7 @@ def generate_sales_order(customer, from_date=None, to_date=None, system=None, jo
 		so.custom_rects_order_type = "RECTs Billing"
 
 	billing_type = _get_customer_billing_type(customer, journeys)
-	business_line = _get_business_line(billing_type)
+	business_line = RECTS_COST_CENTER if system == "RECTS" else _get_business_line(billing_type)
 	if business_line:
 		so.cost_center = business_line
 
@@ -870,7 +926,10 @@ def generate_sales_order(customer, from_date=None, to_date=None, system=None, jo
 	if not so.items:
 		frappe.throw(_("Total billable amount is zero. No Sales Order created."))
 
-	_apply_sales_order_taxes(so, summary["tax_category"])
+	if system == "RECTS":
+		_apply_rects_sales_order_taxes(so, summary["tax_category"])
+	else:
+		_apply_sales_order_taxes(so, summary["tax_category"])
 
 	so.insert(ignore_permissions=True, ignore_mandatory=True)
 
@@ -1141,6 +1200,153 @@ def _strip_pdf_columns(html, drop_labels):
 					cells[i].decompose()
 
 	return str(soup)
+
+def _export_groups(from_date, to_date, system, billing, customers, billing_type=None):
+	"""Customers with their completed journeys and summaries for an export: every
+	matching journey (not paged), limited to the ``customers`` picked (a JSON list)
+	when given."""
+	import json
+
+	_require_billing_permission()
+	picked = set(json.loads(customers)) if isinstance(customers, str) and customers else set(customers or [])
+
+	journeys = _fetch_journeys(from_date, to_date, None, system, billing, None, billing_type)
+	if picked:
+		journeys = [j for j in journeys if j["customer"] in picked]
+	groups = [
+		c for c in _build_customer_groups(journeys, None, system)["customers"]
+		if c["journey_count"] and (not picked or c["customer"] in picked)
+	]
+	if not groups:
+		frappe.throw(_("No completed journeys found for the selected filters."))
+	return groups
+
+
+@frappe.whitelist()
+def export_all_journeys_pdf(from_date=None, to_date=None, system=None, billing=None, customers=None, filename=None, billing_type=None):
+	"""The same export as export_all_journeys_xlsx, as a PDF statement: one table per
+	customer with its totals."""
+	from frappe.utils.pdf import get_pdf
+
+	groups = _export_groups(from_date, to_date, system, billing, customers, billing_type)
+	esc = frappe.utils.escape_html
+	rects = system == "RECTS"
+
+	def dt(v):
+		return frappe.utils.format_datetime(v, "dd-MM-yyyy HH:mm") if v else ""
+
+	def money(v, currency):
+		return frappe.utils.fmt_money(flt(v), currency=currency)
+
+	head = [
+		"Journey", "Container/Truck #", "Origin", "Destination", "Tagging Date", "Arrival Date", "Un-tagging Date",
+		"File Number", "Hours/Days Taken", "Contact Person", *(["Sales Person", "Tagging Operator"] if rects else []),
+		"Status", "Amount",
+	]
+	period = " to ".join(x for x in (from_date, to_date) if x)
+	body = []
+	for c in groups:
+		sm = c["summary"]
+		cur = sm.get("currency")
+		rows = "".join(
+			"<tr>" + "".join(f"<td>{esc(str(v if v is not None else ''))}</td>" for v in [
+				j["name"], j.get("container_number"), j.get("origin"), j.get("destination"),
+				dt(j.get("tagging_date_time")), dt(j.get("arrival_date_time")), dt(_effective_untagging_date(j)),
+				j.get("file_number"), j.get("days_taken_display"), j.get("contact_person_name"),
+				*([j.get("sales_person_name"), j.get("tagging_operator_name")] if rects else []),
+				j.get("billing_status"), money(j.get("total_charge"), cur),
+			]) + "</tr>"
+			for j in c["journeys"]
+		)
+		body.append(
+			f"<h3>{esc(c['customer'])} <small>({c['journey_count']} journeys)</small></h3>"
+			f"<table><tr>{''.join(f'<th>{esc(h)}</th>' for h in head)}</tr>{rows}</table>"
+			f"<p class='tot'>Total Cost {money(sm.get('total_cost'), cur)} &nbsp; VAT {money(sm.get('vat'), cur)} "
+			f"&nbsp; <b>Total Payable {money(sm.get('total_payable'), cur)}</b></p>"
+		)
+
+	html = f"""<html><head><style>
+		body {{ font-family: sans-serif; font-size: 8px; }}
+		h2 {{ margin: 0 0 2px; }} h3 {{ margin: 14px 0 4px; }} small {{ font-weight: normal; color: #555; }}
+		table {{ border-collapse: collapse; width: 100%; }}
+		th, td {{ border: 1px solid #ccc; padding: 3px 4px; text-align: left; }}
+		th {{ background: #eef3f8; }} .tot {{ text-align: right; margin: 4px 0 0; }}
+	</style></head><body>
+		<h2>Completed Journeys Statement</h2><p>{esc(period)}</p>{''.join(body)}
+	</body></html>"""
+
+	frappe.local.response.filename = f"{filename or 'Completed Journeys'}.pdf"
+	frappe.local.response.filecontent = get_pdf(html, options={
+		"page-size": "A4", "orientation": "Landscape",
+		"margin-top": "12mm", "margin-right": "10mm", "margin-bottom": "12mm", "margin-left": "10mm",
+	})
+	frappe.local.response.type = "pdf"
+
+
+@frappe.whitelist()
+def export_all_journeys_xlsx(from_date=None, to_date=None, system=None, billing=None, customers=None, filename=None, billing_type=None):
+	"""One Excel file with every completed journey in the period, across all
+	customers or just the ``customers`` picked (a JSON list). Not paged, unlike the
+	screen. Sheet "Journeys" lists them; sheet "Summary" has each customer's totals."""
+	from io import BytesIO
+
+	import openpyxl
+	from openpyxl.styles import Font
+
+	from frappe.desk.utils import provide_binary_file
+
+	groups = _export_groups(from_date, to_date, system, billing, customers, billing_type)
+
+	def dt(v):
+		return frappe.utils.format_datetime(v, "dd-MM-yyyy HH:mm:ss") if v else ""
+
+	def num(v):
+		return round(flt(v), 2)
+
+	rects = system == "RECTS"
+	bold = Font(name="Calibri", bold=True)
+	wb = openpyxl.Workbook()
+
+	ws = wb.active
+	ws.title = "Journeys"
+	ws.append([
+		"Customer", "Journey", "Container/Truck #", "Origin", "Destination", "Tagging Date", "Arrival Date",
+		"Un-tagging Date", "Seal Number", "File Number", "Hours/Days Taken", "Contact Person",
+		"Departure Card #", "Retrieval Card #", *(["Sales Person", "Tagging Operator"] if rects else []),
+		"Billing Status", "Sales Order", "Amount",
+	])
+	for c in groups:
+		for j in c["journeys"]:
+			ws.append([
+				c["customer"], j["name"], j.get("container_number"), j.get("origin"), j.get("destination"),
+				dt(j.get("tagging_date_time")), dt(j.get("arrival_date_time")),
+				dt(_effective_untagging_date(j)), j.get("seal_number"), j.get("file_number"),
+				j.get("days_taken_display"), j.get("contact_person_name"),
+				j.get("departure_card_number"), j.get("retrieval_card_number"),
+				*([j.get("sales_person_name"), j.get("tagging_operator_name")] if rects else []),
+				j.get("billing_status"), j.get("sales_order_reference"), num(j.get("total_charge")),
+			])
+
+	ss = wb.create_sheet("Summary")
+	ss.append(["Customer", "Journeys", "Total Days Taken", "Currency", "Total Cost", "VAT", "Total Payable"])
+	for c in groups:
+		sm = c["summary"]
+		ss.append([
+			c["customer"], c["journey_count"], num(c["total_days_taken"]), sm.get("currency"),
+			num(sm.get("total_cost")), num(sm.get("vat")), num(sm.get("total_payable")),
+		])
+
+	for sheet in (ws, ss):
+		for cell in sheet[1]:
+			cell.font = bold
+		for col in sheet.columns:
+			width = max((len(str(cell.value)) for cell in col if cell.value), default=0)
+			sheet.column_dimensions[col[0].column_letter].width = min(width + 3, 40)
+
+	xlsx_file = BytesIO()
+	wb.save(xlsx_file)
+	provide_binary_file(filename or "Completed Journeys", "xlsx", xlsx_file.getvalue())
+
 
 @frappe.whitelist()
 def export_xlsx(data, filename):

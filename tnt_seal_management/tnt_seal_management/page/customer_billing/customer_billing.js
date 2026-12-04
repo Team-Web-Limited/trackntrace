@@ -87,9 +87,11 @@ frappe.pages["customer-billing"].on_page_show = function (wrapper) {
 	page.cb_system = _cb_route_system();
 	page.set_title(__(CB_SYSTEMS[page.cb_system].title));
 	Object.assign(page.cb_state, { search: "", status: "All", billing_type: "All", page: 1 });
-	Object.assign(page.cj_state, { customer: "", page: 1 });
+	Object.assign(page.cj_state, { customer: "", billing: "", billing_type: "", search: "", page: 1 });
 	$(page.body).find(".cbl-search").val("");
-	page.customer_field && page.customer_field.set_value(CJV_ALL);
+	page.customer_field && page.customer_field.set_value("");
+	page.billing_field && page.billing_field.set_value("");
+	page.billing_type_field && page.billing_type_field.set_value("");
 	if (page.cb_state.view === "journeys") {
 		_cjv_refresh_customer_options(page);
 		_cjv_load(page);
@@ -649,6 +651,20 @@ function _cb_inject_styles() {
 			cursor: pointer;
 		}
 		.cbl-tab:hover { background: #f0f9ff; }
+		/* Grand Total Summary button: same filled blue pill as the active tab. */
+		.cj-grand-total-btn {
+			flex-shrink: 0;
+			padding: 7px 18px;
+			border: 1px solid #0284c7;
+			border-radius: 999px;
+			background: #0284c7;
+			color: #fff;
+			font-weight: 700;
+			font-size: 13px;
+			white-space: nowrap;
+			cursor: pointer;
+		}
+		.cj-grand-total-btn:hover { background: #0369a1; border-color: #0369a1; }
 		.cbl-tab.active { background: #0284c7; border-color: #0284c7; color: #fff; }
 		.cbl-page {
 			--cbl-blue: #0284c7;
@@ -2780,6 +2796,9 @@ function _cjv_init(page, $stats) {
 		from_date: frappe.datetime.month_start(),
 		to_date: frappe.datetime.get_today(),
 		customer: "",
+		billing: "",
+		billing_type: "",
+		search: "",
 		page: 1,
 	};
 	page.cj_stats_bar = $stats;
@@ -2844,8 +2863,9 @@ function _cjv_build_filters(page) {
 		fieldname: "customer",
 		label: __("Customer"),
 		fieldtype: "Autocomplete",
-		options: [CJV_ALL],
-		default: CJV_ALL,
+		placeholder: __("Customer"),
+		options: [CJV_ALL_OPTION],
+		default: "",
 		change() {
 			const value = (page.customer_field.get_value() || "").trim();
 			// Half-typed text doesn't filter; only a suggestion (or All / empty) does.
@@ -2858,9 +2878,117 @@ function _cjv_build_filters(page) {
 		},
 	});
 	_cjv_refresh_customer_options(page);
+
+	// Billed = already on a Sales Order; Unbilled = still waiting for one.
+	page.billing_field = page.add_field({
+		fieldname: "billing",
+		label: __("Billing"),
+		fieldtype: "Select",
+		// The empty first option is the field's placeholder and means no filter.
+		options: [
+			{ value: "", label: __("Billing") },
+			{ value: "Unbilled", label: __("Unbilled") },
+			{ value: "Billed", label: __("Billed") },
+		],
+		default: "",
+		change() {
+			const billing = page.billing_field.get_value() || "";
+			if (billing === page.cj_state.billing) return;
+			page.cj_state.billing = billing;
+			page.cj_state.page = 1;
+			_cjv_load(page);
+		},
+	});
+
+	// Leasing or Subscription customers (by the rate each journey was billed on).
+	page.billing_type_field = page.add_field({
+		fieldname: "billing_type",
+		label: __("Billing Type"),
+		fieldtype: "Select",
+		options: [
+			{ value: "", label: __("Billing Type") },
+			{ value: "Leasing", label: __("Leasing") },
+			{ value: "Subscription", label: __("Subscription") },
+		],
+		default: "",
+		change() {
+			const billingType = page.billing_type_field.get_value() || "";
+			if (billingType === page.cj_state.billing_type) return;
+			page.cj_state.billing_type = billingType;
+			page.cj_state.page = 1;
+			_cjv_load(page);
+		},
+	});
+
+	let searchTimer;
+	$(page.wrapper).on("input", ".cj-search", function () {
+		const value = ($(this).val() || "").trim();
+		clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => {
+			if (value === page.cj_state.search) return;
+			page.cj_state.search = value;
+			page.cj_state.page = 1;
+			_cjv_load(page);
+		}, 350);
+	});
+
+	// Exports every completed journey for the current dates / billing filter (not just
+	// the page on screen), for all customers or the ones picked in the dialog.
+	page.export_all_field = page.add_field({
+		fieldname: "export_all",
+		label: __("Export"),
+		fieldtype: "Button",
+		click() {
+			_cjv_export_all_dialog(page);
+		},
+	});
+}
+
+function _cjv_export_all_dialog(page) {
+	const customers = page.cj_customers || [];
+	const dialog = new frappe.ui.Dialog({
+		title: __("Export Completed Journeys"),
+		fields: [
+			{
+				fieldname: "customers",
+				fieldtype: "MultiSelectList",
+				label: __("Customers"),
+				description: __("Leave empty to export all customers."),
+				get_data: (txt) =>
+					customers
+						.filter((c) => !txt || c.toLowerCase().includes(String(txt).toLowerCase()))
+						.map((c) => ({ value: c, label: c, description: "" })),
+			},
+			{
+				fieldname: "format",
+				fieldtype: "Select",
+				label: __("Format"),
+				options: ["Excel", "PDF"],
+				default: "Excel",
+			},
+		],
+		primary_action_label: __("Export"),
+		primary_action(values) {
+			const st = page.cj_state;
+			const method = values.format === "PDF" ? "export_all_journeys_pdf" : "export_all_journeys_xlsx";
+			open_url_post(`/api/method/tnt_seal_management.tnt_seal_management.api.completed_journeys.${method}`, {
+				from_date: st.from_date || "",
+				to_date: st.to_date || "",
+				system: page.cb_system,
+				billing: st.billing || "",
+				billing_type: st.billing_type || "",
+				customers: JSON.stringify(values.customers || []),
+				filename: `Completed Journeys - ${st.from_date || ""} to ${st.to_date || ""}`,
+			});
+			dialog.hide();
+		},
+	});
+	dialog.show();
 }
 
 const CJV_ALL = "All";
+// First suggestion: shown as "Customer", empty value = every customer.
+const CJV_ALL_OPTION = { label: __("Customer"), value: "" };
 
 // Reload the suggestions for the current dates; if the selected customer has
 // nothing in them, fall back to All.
@@ -2871,11 +2999,11 @@ function _cjv_refresh_customer_options(page) {
 		callback(r) {
 			const customers = r.message || [];
 			page.cj_customers = customers;
-			page.customer_field.set_data([CJV_ALL, ...customers]);
+			page.customer_field.set_data([CJV_ALL_OPTION, ...customers]);
 			if (page.cj_state.customer && !customers.includes(page.cj_state.customer)) {
 				page.cj_state.customer = "";
 				page.cj_state.page = 1;
-				page.customer_field.set_value(CJV_ALL);
+				page.customer_field.set_value("");
 				_cjv_load(page);
 			}
 		},
@@ -2911,12 +3039,14 @@ const CJV_PAGE_LENGTH = 50;
 
 function _cjv_load(page) {
 	const st = page.cj_state;
-	const filterKey = JSON.stringify([page.cb_system, st.from_date, st.to_date, st.customer]);
+	const filterKey = JSON.stringify([page.cb_system, st.from_date, st.to_date, st.customer, st.billing, st.billing_type, st.search]);
 	if (page.cj_filter_key !== filterKey) {
 		page.cj_filter_key = filterKey;
 		page.cj_selected = new Map(); // journey name -> customer
 	}
 	_cjv_set_loading(page, true);
+	// With no overlay, a slower earlier request must not overwrite a newer one.
+	const requestId = (page.cj_request_id = (page.cj_request_id || 0) + 1);
 	frappe.call({
 		method: "tnt_seal_management.tnt_seal_management.api.completed_journeys.get_completed_journeys",
 		args: {
@@ -2926,12 +3056,17 @@ function _cjv_load(page) {
 			page: page.cj_state.page,
 			page_length: CJV_PAGE_LENGTH,
 			system: page.cb_system,
+			billing: page.cj_state.billing || null,
+			search: page.cj_state.search || null,
+			billing_type: page.cj_state.billing_type || null,
 		},
 		callback(r) {
+			if (requestId !== page.cj_request_id) return;
 			_cjv_set_loading(page, false);
 			_cjv_render(page, r.message || { customers: [], grand_total: null });
 		},
 		error() {
+			if (requestId !== page.cj_request_id) return;
 			_cjv_set_loading(page, false);
 			frappe.show_alert({ message: __("Failed to load completed journeys"), indicator: "red" }, 5);
 		},
@@ -2992,6 +3127,8 @@ function _cjv_build_skeleton(page) {
 		_cjv_export_excel(page, idx);
 	});
 
+	$(page.wrapper).on("click", ".cj-grand-total-btn", () => _cjv_show_grand_total(page));
+
 	$(page.body).on("click", ".cj-charges-btn", function () {
 		const idx = $(this).data("idx");
 		_cjv_show_charges_modal(page, idx);
@@ -3050,12 +3187,23 @@ function _cjv_select_header_html() {
 	return `<th class="cj-col-select"><input type="checkbox" class="cj-select-all" aria-label="${__("Select all on this page")}"></th>`;
 }
 
-function _cjv_selection_bar_html() {
+// "Nothing found" still sits in a card with the search box, so it can be cleared.
+function _cjv_empty_card_html(page, message) {
+	return `<section class="cj-card"><div class="cj-selection-bar"><span class="cj-bar-right">${_cjv_search_html(page)}</span></div><div class="cj-empty">${message}</div></section>`;
+}
+
+function _cjv_search_html(page) {
+	const value = frappe.utils.escape_html(page.cj_state.search || "");
+	return `<input type="search" class="cj-search" placeholder="${__("Search journeys")}" value="${value}">`;
+}
+
+function _cjv_selection_bar_html(countHtml = "") {
 	return `
 		<div class="cj-selection-bar">
 			<span class="cj-selection-text"></span>
 			<button class="btn btn-primary btn-xs cj-bill-selected">${__("Generate Sales Order for selected")}</button>
 			<button class="btn btn-default btn-xs cj-clear-selection">${__("Clear")}</button>
+			${countHtml}
 		</div>
 	`;
 }
@@ -3117,35 +3265,47 @@ function _cjv_render(page, data) {
 		const message = st.customer
 			? __('No completed journeys found for "{0}" between {1} and {2}.', [frappe.utils.escape_html(st.customer), from, to])
 			: __("No completed journeys found between {0} and {1}.", [from, to]);
-		$(page.body).find(".cj-cards").html(`<div class="cj-empty">${message}</div>`);
+		_cjv_set_cards(page, _cjv_empty_card_html(page, message));
 		return;
 	}
 
 	let cardsHtml = "";
-	let summaryHtml = "";
 
 	if (customers.length === 1) {
 		// One customer: their detailed card (summary, charges, Sales Order, export).
-		cardsHtml = _cjv_customer_card_html(customers[0], 0, _cjv_can_pick(page));
+		cardsHtml = _cjv_customer_card_html(customers[0], 0, _cjv_can_pick(page), _cjv_search_html(page));
 	} else {
-		// All (or several customers): one list of the seal journeys, with the
-		// grand-total summary below it.
-		let g = data.grand_total;
-		summaryHtml = g ? _cjv_summary_cards_html(g, customers.length, false) : "";
-		cardsHtml = _cjv_all_journeys_html(data, _cjv_can_pick(page));
+		// All (or several customers): one list of the seal journeys. Their grand
+		// total opens from the Grand Total button in the header (_cjv_render_overview).
+		cardsHtml = _cjv_all_journeys_html(data, _cjv_can_pick(page), _cjv_search_html(page));
 	}
 
-	$(page.body).find(".cj-cards").html(cardsHtml + summaryHtml);
+	_cjv_set_cards(page, cardsHtml);
 	_cjv_sync_selection(page);
 }
 
 // One table of the seal journeys across the matching customers, a page of
 // CJV_PAGE_LENGTH at a time (the server pages it).
-function _cjv_all_journeys_html(data, canPick) {
+// Replace the cards. The search box lives inside them, so keep what was typed and
+// the cursor across the swap.
+function _cjv_set_cards(page, html) {
+	const input = $(page.body).find(".cj-search")[0];
+	const hadFocus = input && document.activeElement === input;
+	$(page.body).find(".cj-cards").html(html);
+	if (hadFocus) {
+		const el = $(page.body).find(".cj-search")[0];
+		if (el) {
+			el.focus();
+			el.setSelectionRange(el.value.length, el.value.length);
+		}
+	}
+}
+
+function _cjv_all_journeys_html(data, canPick, searchHtml = "") {
 	const esc = frappe.utils.escape_html;
 	const journeys = data.rows || [];
 	if (!journeys.length) {
-		return `<div class="cj-empty">${__("No completed journeys found for the selected filters.")}</div>`;
+		return `<section class="cj-card"><div class="cj-selection-bar"><span class="cj-bar-right">${searchHtml}</span></div><div class="cj-empty">${__("No completed journeys found for the selected filters.")}</div></section>`;
 	}
 	const rows = journeys
 		.map((j) =>
@@ -3154,9 +3314,11 @@ function _cjv_all_journeys_html(data, canPick) {
 			)
 		)
 		.join("");
+	// The journey count sits at the right of the bar above the table.
+	const countHtml = `<span class="cj-bar-right">${searchHtml}<span class="cj-count-pill">${__("Completed Journeys")} <b>${data.total_journeys || journeys.length}</b></span></span>`;
 	return `
 		<section class="cj-card">
-			${canPick ? _cjv_selection_bar_html() : ""}
+			${canPick ? _cjv_selection_bar_html(countHtml) : `<div class="cj-selection-bar">${countHtml}</div>`}
 			<div class="cj-table-wrap">
 				<table class="cj-table">
 					<thead>
@@ -3207,35 +3369,37 @@ function _cjv_all_journeys_pagination(data) {
 	`;
 }
 
+// The header slot holds a button that opens the grand total as a modal. It only
+// exists when several customers are listed; one customer's card has its own Charges.
 function _cjv_render_overview(page, customers, grand_total) {
-	const totalJourneys = customers.reduce((sum, c) => sum + c.journey_count, 0);
-	const summary = grand_total || (customers[0] && customers[0].summary) || {};
-	// Amounts in different currencies are never added together: one total each.
-	const byCurrency = Object.entries(summary.payable_by_currency || {});
-	const total = byCurrency.length
-		? byCurrency.map(([currency, amount]) => format_currency(amount, currency || undefined)).join(" + ")
-		: format_currency(0, summary.currency);
-
-	const html = `
-		<div class="cj-stat-card">
-			<div class="cj-stat-label">${__("Customers")}</div>
-			<div class="cj-stat-value">${customers.length}</div>
-		</div>
-		<div class="cj-stat-card cj-stat--teal">
-			<div class="cj-stat-label">${__("Completed Journeys")}</div>
-			<div class="cj-stat-value">${totalJourneys}</div>
-		</div>
-		<div class="cj-stat-card cj-stat--green">
-			<div class="cj-stat-label">${__("Total")}</div>
-			<div class="cj-stat-value">${total}</div>
-		</div>
-	`;
+	const html =
+		customers.length > 1 && grand_total
+			? `<button class="cj-grand-total-btn">${__("Grand Total Summary")}</button>`
+			: "";
 	if (page.cj_stats_bar) {
 		page.cj_stats_bar.html(html);
 	}
 }
 
-function _cjv_customer_card_html(c, idx, canPick) {
+function _cjv_show_grand_total(page) {
+	const data = page.cj_data || {};
+	const customers = data.customers || [];
+	if (!data.grand_total) return;
+	const dialog = new frappe.ui.Dialog({
+		title: __("Grand Total Summary"),
+		size: "large",
+		fields: [
+			{
+				fieldtype: "HTML",
+				fieldname: "summary_html",
+				options: `<div class="cj-page" style="padding:0;background:transparent;">${_cjv_summary_cards_html(data.grand_total, customers.length, false)}</div>`,
+			},
+		],
+	});
+	dialog.show();
+}
+
+function _cjv_customer_card_html(c, idx, canPick, searchHtml = "") {
 	const esc = frappe.utils.escape_html;
 	const rows = c.journeys
 		.map((j) => {
@@ -3257,6 +3421,7 @@ function _cjv_customer_card_html(c, idx, canPick) {
 					<span class="cj-card-days">${__("{0} days total", [_cjv_flt_display(c.total_days_taken)])}</span>
 				</div>
 				<div class="cj-card-actions">
+					${searchHtml}
 					${btn_so}
 					<button class="cj-charges-btn" data-idx="${idx}">${__("Charges")}</button>
 					<div class="dropdown" style="display: inline-block;">
@@ -3711,8 +3876,11 @@ function _cjv_flt_display(value) {
 	return (Math.round((value || 0) * 100) / 100).toString();
 }
 
+// The spinner only covers the very first load. Filtering and searching keep the
+// current table on screen and swap it for the new results, with no flash or blur.
 function _cjv_set_loading(page, on) {
-	$(page.body).find(".cj-loading").toggle(on);
+	const first = !$(page.body).find(".cj-cards").children().length;
+	$(page.body).find(".cj-loading").toggle(on && first);
 }
 
 // ---------------------------------------------------------------------------
@@ -3917,6 +4085,32 @@ function _cjv_inject_styles() {
 		.cj-col-select input { margin: 0; cursor: pointer; }
 		.cj-col-select input:disabled { cursor: not-allowed; }
 		.cj-selection-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; }
+		.cj-bar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+		.cj-search {
+			width: 260px;
+			height: 32px;
+			padding: 4px 12px;
+			border: 1px solid #bae6fd;
+			border-radius: 8px;
+			background: #fff;
+			font-size: 13px;
+		}
+		.cj-search:focus { outline: none; border-color: #0284c7; }
+		.cj-count-pill {
+			display: inline-flex;
+			align-items: center;
+			gap: 8px;
+			padding: 4px 14px;
+			border: 1px solid #bae6fd;
+			border-radius: 999px;
+			background: #fff;
+			color: #0369a1;
+			font-size: 11px;
+			font-weight: 700;
+			text-transform: uppercase;
+			letter-spacing: .03em;
+		}
+		.cj-count-pill b { font-size: 14px; }
 		.cj-pagination {
 			display: flex;
 			align-items: center;
@@ -4077,7 +4271,6 @@ function _cjv_inject_styles() {
 			align-items: center;
 			justify-content: center;
 			background: rgba(240, 249, 255, .72);
-			backdrop-filter: blur(2px);
 		}
 		.cj-spinner {
 			width: 38px;
