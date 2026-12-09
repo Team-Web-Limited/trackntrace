@@ -45,6 +45,9 @@ fixtures = [
 					"Warehouse-custom_seals_in_stock",
 					"Warehouse-custom_customer",
 					"Installation Location-custom_imei_number",
+					"Installation Location-custom_container_number",
+					"Sales Invoice Vehicle-custom_imei_number",
+					"Sales Invoice Vehicle-custom_container_number",
 					"Sales Order-custom_rects_order_type",
 					"Sales Order-custom_rects_reference",
 					"Warehouse-custom_location",
@@ -304,6 +307,8 @@ doc_events = {
 		"on_change": "tnt_seal_management.tnt_seal_management.doctype.seal_journey.seal_journey.sync_billing_from_sales_invoice",
 		"validate": [
 			"tnt_seal_management.vehicle_links.validate_vehicle_links",
+			# IMEI / container from the Sales Order's Installation Location rows.
+			"tnt_seal_management.invoice_vehicle_details.fill_vehicle_details",
 			# VAT-inclusive foreign-currency invoices that are a cent out (see inclusive_tax_rounding.py).
 			"tnt_seal_management.inclusive_tax_rounding.absorb_rounding_gap",
 		],

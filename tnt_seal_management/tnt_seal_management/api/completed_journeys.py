@@ -504,14 +504,24 @@ def _imeis_by_journey(journey_names):
 	return {parent: ", ".join(values) for parent, values in imeis.items()}
 
 
+def _container_for_print(journey):
+	"""The journey's container number, or None when it is only the plate number
+	copied in as a display fallback (the container is optional)."""
+	container = journey.get("container_number")
+	return container if container and container != journey.get("vehicle_plate_number") else None
+
+
 def _append_journey_vehicles(so, journeys):
 	"""One Installation Location row per journey on the Sales Order: its vehicle
 	and the IMEI(s) of the seal(s) attached at tagging. A Sales Order for
 	recurring fees only (no journeys) keeps the single N/A row."""
 	imeis = _imeis_by_journey([j["name"] for j in journeys])
-	rows = [(j.get("vehicle_plate_number"), imeis.get(j["name"])) for j in journeys]
+	rows = [
+		(j.get("vehicle_plate_number"), imeis.get(j["name"]), _container_for_print(j))
+		for j in journeys
+	]
 	rows = [row for row in rows if row[0] or row[1]]
-	for vehicle, imei in rows or [("N/A", None)]:
+	for vehicle, imei, container in rows or [("N/A", None, None)]:
 		so.append("custom_installation_location", {
 			"contact_name": "N/A",
 			"contact_mobile_no": "N/A",
@@ -521,6 +531,7 @@ def _append_journey_vehicles(so, journeys):
 			"vehicle_colour": "N/A",
 			"location": "N/A",
 			"custom_imei_number": imei,
+			"custom_container_number": container,
 		})
 
 
