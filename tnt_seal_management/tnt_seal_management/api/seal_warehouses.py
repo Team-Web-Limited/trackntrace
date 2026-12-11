@@ -24,6 +24,8 @@ SYSTEM_BRANCH = {
 # Link filters for picking a seal warehouse (Return Warehouse, custody handover).
 SEAL_WAREHOUSE_FILTERS = {"is_group": 0, "disabled": 0}
 SEAL_WAREHOUSE_OR_FILTERS = [[b, "=", 1] for b in SEAL_BRANCHES]
+# ERPNext Warehouse Type of a warehouse holding recalled seals.
+RECALL_WAREHOUSE_TYPE = "Recall"
 
 
 def seal_warehouses(extra_filters=None, **kwargs):
@@ -352,15 +354,19 @@ def _division_warehouse_rows(branch, system="TNT"):
 	Only seals that belong to ``system`` are counted: a RECTs warehouse can hold
 	PCB seals, which don't show in RECTs seal management (and the other way round)."""
 	owner = "RECTs" if system == "RECTS" else "TNT"
-	# RECTs: for now the only warehouse is the seal store (Main Seal Store or Show
-	# ERP Stock ticked: Agnes's); everyone else (staff, customers) is a holder.
+	# RECTs: the warehouses are the seal store (Main Seal Store or Show ERP Stock
+	# ticked: Agnes's) and the Recall ones; staff and customers are holders.
 	warehouses = frappe.get_all(
 		"Warehouse",
 		filters={branch: 1, "is_group": 0},
-		or_filters=[["custom_is_main_seal_store", "=", 1], ["custom_show_erp_stock", "=", 1]] if owner == "RECTs" else None,
+		or_filters=[
+			["custom_is_main_seal_store", "=", 1],
+			["custom_show_erp_stock", "=", 1],
+			["warehouse_type", "=", RECALL_WAREHOUSE_TYPE],
+		] if owner == "RECTs" else None,
 		fields=[
 			"name", "warehouse_name", "company", "parent_warehouse", "disabled", "city", "address_line_1",
-			"custom_is_main_seal_store", "custom_show_erp_stock", "custom_location",
+			"custom_is_main_seal_store", "custom_show_erp_stock", "custom_location", "warehouse_type",
 		],
 		order_by="custom_is_main_seal_store desc, disabled asc, warehouse_name asc",
 	)
@@ -391,7 +397,8 @@ def _division_warehouse_rows(branch, system="TNT"):
 			"disabled": cint(w.disabled),
 			"is_main_seal_store": cint(w.custom_is_main_seal_store),
 			# The main seal store's keeper (Agnes, for RECTs) shows in the Role column.
-			"role": _("Seals Manager") if cint(w.custom_is_main_seal_store or w.custom_show_erp_stock) else None,
+			"role": _("Seals Manager") if cint(w.custom_is_main_seal_store or w.custom_show_erp_stock)
+			else _("Recall") if w.warehouse_type == RECALL_WAREHOUSE_TYPE else None,
 			"show_erp_stock": cint(w.custom_is_main_seal_store or w.custom_show_erp_stock),
 			"region": w.city,
 			"location": w.custom_location,

@@ -24,6 +24,7 @@ frappe.ui.form.on("Seal Device", {
 
 		if (!frm.is_new()) {
 			_add_sync_button(frm);
+			if (locked) _add_replace_button(frm);
 			// RECTs seals are handed over by the Seal Manager role alone.
 			const can_transfer =
 				frm.doc.belongs_to !== "RECTs" ||
@@ -37,6 +38,66 @@ frappe.ui.form.on("Seal Device", {
 		}
 	},
 });
+
+// Swap a seal the customer bought for one from the store (replace_sold_seal).
+function _add_replace_button(frm) {
+	if (!["Seal Manager", "System Manager"].some((r) => frappe.user.has_role(r))) return;
+	const api = "tnt_seal_management.tnt_seal_management.doctype.seal_device.seal_device.";
+
+	frm.add_custom_button(__("Replace Seal"), () => {
+		frappe.call({
+			method: api + "get_replacement_options",
+			callback({ message: options }) {
+				if (!options.store || !options.recall_warehouses.length) {
+					frappe.msgprint(__("Set up the RECTs store (Show ERP Stock) and a Recall warehouse first."));
+					return;
+				}
+				const d = new frappe.ui.Dialog({
+					title: __("Replace Seal {0}", [frm.doc.name]),
+					fields: [
+						{
+							fieldname: "new_seal", fieldtype: "Link", options: "Seal Device", reqd: 1,
+							label: __("Replacement Seal"),
+							description: __("A Lease seal in {0}. It becomes {1}'s own.", [
+								options.store, frm.doc.category_customer_name || frm.doc.category_customer,
+							]),
+							get_query: () => ({
+								filters: {
+									belongs_to: "RECTs", seal_category: "Lease", current_status: "Available",
+									current_custody_type: "Warehouse", current_custodian: options.store,
+								},
+							}),
+						},
+						{
+							fieldname: "recall_warehouse", fieldtype: "Select", reqd: 1,
+							label: __("Send This Seal To"),
+							options: options.recall_warehouses.join("\n"),
+							default: options.recall_warehouses[0],
+						},
+						{ fieldname: "reason", fieldtype: "Small Text", label: __("Reason"), reqd: 1 },
+					],
+					primary_action_label: __("Replace"),
+					primary_action(values) {
+						frappe.call({
+							method: api + "replace_sold_seal",
+							args: { old_seal: frm.doc.name, ...values },
+							freeze: true,
+							callback({ message: res }) {
+								if (!res) return;
+								d.hide();
+								frappe.msgprint(res.awaiting_approval
+									? __("Seal replaced. The new seal moves to the customer once {0} is approved.", [res.stock_entry])
+									: __("Seal replaced."));
+								frm.reload_doc();
+							},
+						});
+					},
+				});
+				d.show();
+			},
+		});
+	}, __("Actions"));
+}
 
 function _add_sync_button(frm) {
 	const allowed = ["System Manager", "Operations Control Room"];

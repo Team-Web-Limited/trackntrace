@@ -83,6 +83,137 @@ def sell_seal_to_customer(seal_device, customer, remarks=None):
 	)
 
 
+_REPLACE_ROLES = ("Seal Manager", "System Manager")
+# A seal can only be replaced once any journey it was on is over.
+_FINISHED_JOURNEY_STATUSES = ("Completed", "Cancelled", "Finance PCB Rejected")
+
+
+def _check_can_replace():
+	if frappe.session.user != "Administrator" and not set(frappe.get_roles()) & set(_REPLACE_ROLES):
+		frappe.throw(_("Only a Seal Manager or System Manager can replace a seal."), frappe.PermissionError)
+
+
+def _rects_store():
+	"""Agnes's store: the RECTs warehouse flagged Show ERP Stock."""
+	return frappe.db.get_value(
+		"Warehouse", {"custom_show_erp_stock": 1, "custom_division_rects": 1, "disabled": 0}, "name"
+	)
+
+
+def _recall_warehouses():
+	from tnt_seal_management.tnt_seal_management.api.seal_warehouses import RECALL_WAREHOUSE_TYPE
+
+	return frappe.get_all(
+		"Warehouse",
+		filters={"warehouse_type": RECALL_WAREHOUSE_TYPE, "custom_division_rects": 1, "is_group": 0, "disabled": 0},
+		pluck="name",
+		order_by="name asc",
+	)
+
+
+@frappe.whitelist()
+def get_replacement_options():
+	"""Where a replacement seal comes from and where the recalled one can go."""
+	_check_can_replace()
+	return {"store": _rects_store(), "recall_warehouses": _recall_warehouses()}
+
+
+@frappe.whitelist(methods=["POST"])
+def replace_sold_seal(old_seal, new_seal, recall_warehouse, reason):
+	"""Swap a seal a RECTs customer bought for another one from the store. The new
+	seal is sold to them the usual way (its stock moves to their warehouse, once
+	approved). The old one goes to a Recall warehouse and becomes a company Lease
+	seal again; after it is checked it is transferred on to the store. This is the
+	only way past the Outright Purchase lock. Nothing is billed."""
+	_check_can_replace()
+	reason = cstr(reason).strip()
+	if not reason:
+		frappe.throw(_("Enter why the seal is being replaced."))
+
+	old = frappe.db.get_value(
+		_DOCTYPE,
+		old_seal,
+		[
+			"belongs_to", "seal_category", "category_customer", "current_status", "current_journey",
+			"current_custody_type", "current_custodian", "current_custody_label",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	if not old or old.belongs_to != "RECTs" or old.seal_category != "Outright Purchase" or not old.category_customer:
+		frappe.throw(_("Seal {0} is not a RECTs seal bought by a customer.").format(old_seal))
+	if old.current_status == "Lost":
+		frappe.throw(_("Seal {0} is marked Lost, so it can't be recalled.").format(old_seal))
+	if old.current_journey:
+		status = frappe.db.get_value("Seal Journey", old.current_journey, "journey_status")
+		if status and status not in _FINISHED_JOURNEY_STATUSES:
+			frappe.throw(
+				_("Seal {0} is on journey {1} ({2}). Finish or take it off that journey first.").format(
+					old_seal, old.current_journey, status
+				)
+			)
+	if recall_warehouse not in _recall_warehouses():
+		frappe.throw(_("{0} is not an active RECTs Recall warehouse.").format(recall_warehouse))
+
+	store = _rects_store()
+	new = frappe.db.get_value(
+		_DOCTYPE, new_seal, ["belongs_to", "seal_category", "current_custody_type", "current_custodian"], as_dict=True
+	)
+	if not new or new.belongs_to != "RECTs" or new.seal_category == "Outright Purchase":
+		frappe.throw(_("The replacement must be a RECTs Lease seal."))
+	if not store or new.current_custody_type != "Warehouse" or new.current_custodian != store:
+		frappe.throw(_("The replacement seal must be in the store ({0}).").format(store or _("not set")))
+
+	customer = old.category_customer
+	customer_name = frappe.db.get_value("Customer", customer, "customer_name") or customer
+	note = _("Replacement of seal {0} with {1} for {2}: {3}").format(old_seal, new_seal, customer_name, reason)
+
+	# First, so that anything wrong with the new seal stops the whole swap.
+	sale = transfer_custody([new_seal], "Customer", customer, remarks=note)
+
+	set_seal_custody(old_seal, "Warehouse", recall_warehouse, remarks=note)
+	values = {
+		"seal_category": "Lease",
+		"category_customer": None,
+		"category_customer_name": None,
+		"seal_owner": get_company_name(),
+	}
+	if old.current_status != "Damaged":
+		values["current_status"] = "Available"
+	frappe.db.set_value(_DOCTYPE, old_seal, values)
+
+	to_label = _custody_label("Warehouse", recall_warehouse)
+	record = frappe.get_doc(
+		{
+			"doctype": "Seal Custody Transfer",
+			"transfer_date_time": now_datetime(),
+			"transferred_by": frappe.session.user,
+			"to_custody_type": "Warehouse",
+			"to_custodian": recall_warehouse,
+			"to_label": to_label,
+			"remarks": note,
+			"seals": [
+				{
+					"seal_device": old_seal,
+					"from_custody_type": old.current_custody_type,
+					"from_custodian": old.current_custodian,
+					"from_label": old.current_custody_label,
+				}
+			],
+		}
+	).insert(ignore_permissions=True)
+	_append_transfer_history(
+		old_seal,
+		old.current_custody_label or _("(no custodian)"),
+		to_label,
+		f"{record.name} — {note}",
+		to_warehouse=recall_warehouse,
+	)
+	for seal in (old_seal, new_seal):
+		frappe.get_doc(_DOCTYPE, seal).add_comment("Info", note)
+	return {"stock_entry": sale["stock_entry"], "awaiting_approval": sale["awaiting_approval"]}
+
+
 def ensure_seal_usable_by_customer(seal_device, customer):
 	"""An outright-purchase seal is only ever used on its owner's journeys: never
 	leased out, never used by another customer (leased or outright). Leased seals
@@ -504,8 +635,12 @@ def transfer_custody(seals, to_custody_type, to_custodian, remarks=None, item_co
 	# leaving a warehouse into a Main Seal Store, or sold to a customer: the sale
 	# goes into that customer's own warehouse so the store's ERP stock goes down.
 	stock_target = None
-	if to_custody_type == "Warehouse" and frappe.db.get_value("Warehouse", to_custodian, "custom_is_main_seal_store"):
-		stock_target = to_custodian
+	# Recalled seals whose stock is still in the old buyer's warehouse.
+	returned = []
+	if to_custody_type == "Warehouse":
+		returned = _returned_sold_seals(rows) if to_custodian == _rects_store() else []
+		if returned or frappe.db.get_value("Warehouse", to_custodian, "custom_is_main_seal_store"):
+			stock_target = to_custodian
 	elif to_custody_type == "Customer" and any(r["from_custody_type"] == "Warehouse" for r in rows):
 		from tnt_seal_management.tnt_seal_management.api.seal_warehouses import get_customer_warehouse
 
@@ -521,8 +656,10 @@ def transfer_custody(seals, to_custody_type, to_custodian, remarks=None, item_co
 
 		# Seals coming from a person are a plain handover; only stock from a warehouse moves.
 		from_store = [r["seal_device"] for r in rows if r["from_custody_type"] == "Warehouse"]
-		# A sale uses each seal's own item code from its stock; a store transfer asks for one.
-		check_item = to_custody_type != "Customer"
+		if returned and not frappe.db.get_value("Warehouse", to_custodian, "custom_is_main_seal_store"):
+			from_store = returned  # the rest are plain handovers
+		# A sale or a return uses each seal's own item code from its stock; a store transfer asks for one.
+		check_item = to_custody_type != "Customer" and not returned
 		if from_store and check_item and not item_code:
 			frappe.throw(_("Select the Item Code the seals are stocked under."), title=_("Item Code Required"))
 		serials = seal_stock_serials(from_store)
@@ -613,6 +750,20 @@ def transfer_custody(seals, to_custody_type, to_custodian, remarks=None, item_co
 		"stock_entry": stock_entry,
 		"awaiting_approval": len(stocked) if pending else 0,
 	}
+
+
+def _returned_sold_seals(rows):
+	"""Of the seals being moved out of a warehouse, those no longer sold whose
+	stock is still in a customer's warehouse (see replace_sold_seal)."""
+	from tnt_seal_management.tnt_seal_management.api.stock_seal_transfers import seal_stock_serials
+
+	serials = seal_stock_serials([r["seal_device"] for r in rows if r["from_custody_type"] == "Warehouse"])
+	return [
+		seal
+		for seal, serial in serials.items()
+		if frappe.db.get_value("Warehouse", serial.warehouse, "custom_customer")
+		and frappe.db.get_value(_DOCTYPE, seal, "seal_category") != "Outright Purchase"
+	]
 
 
 def _append_transfer_history(seal_device, from_label, to_label, note, from_warehouse=None, to_warehouse=None):
