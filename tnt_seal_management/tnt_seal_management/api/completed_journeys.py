@@ -14,7 +14,7 @@ import math
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, getdate
 
 from tnt_seal_management.tnt_seal_management.api.seal_lease_billing import (
 	LEASE_ITEM,
@@ -331,6 +331,24 @@ def get_filter_customers(from_date=None, to_date=None, system=None):
 	Customer dropdown (the "All" option is added client-side)."""
 	_require_billing_permission()
 	return sorted(_valid_filter_customers(from_date or None, to_date or None, include_recurring=False, system=system))
+
+
+@frappe.whitelist()
+def get_customer_journey_dates(customer, system=None):
+	"""Dates of a customer's first and last completed journeys, billed or not."""
+	_require_billing_permission()
+	filters = {"journey_status": "Completed", "customer": customer, "completion_date_time": ["is", "set"]}
+	if system:
+		filters["system"] = ["=", "RECTs"] if system == "RECTS" else ["!=", "RECTs"]
+	row = frappe.get_all(
+		"Seal Journey",
+		filters=filters,
+		fields=["min(completion_date_time) as first", "max(completion_date_time) as last"],
+	)[0]
+	return {
+		"from_date": str(getdate(row.first)) if row.first else None,
+		"to_date": str(getdate(row.last)) if row.last else None,
+	}
 
 
 @frappe.whitelist()

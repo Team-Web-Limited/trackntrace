@@ -2824,6 +2824,7 @@ function _cjv_build_filters(page) {
 		default: "Monthly",
 		change() {
 			const period = page.period_field.get_value();
+			if (period === page.cj_state.period) return;
 			page.cj_state.period = period;
 			_cjv_apply_period(page);
 			_cjv_load(page);
@@ -2836,7 +2837,9 @@ function _cjv_build_filters(page) {
 		fieldtype: "Date",
 		default: page.cj_state.from_date,
 		change() {
-			page.cj_state.from_date = page.from_date_field.get_value();
+			const value = page.from_date_field.get_value();
+			if (value === page.cj_state.from_date) return;
+			page.cj_state.from_date = value;
 			page.cj_state.page = 1;
 			_cjv_refresh_customer_options(page);
 			_cjv_load(page);
@@ -2849,7 +2852,9 @@ function _cjv_build_filters(page) {
 		fieldtype: "Date",
 		default: page.cj_state.to_date,
 		change() {
-			page.cj_state.to_date = page.to_date_field.get_value();
+			const value = page.to_date_field.get_value();
+			if (value === page.cj_state.to_date) return;
+			page.cj_state.to_date = value;
 			page.cj_state.page = 1;
 			_cjv_refresh_customer_options(page);
 			_cjv_load(page);
@@ -2857,14 +2862,15 @@ function _cjv_build_filters(page) {
 	});
 
 	// Searchable dropdown: typing narrows the suggestions to similar names and
-	// picking one filters to that customer. "All" (the default) means everyone.
-	// The suggestions are the customers with completed journeys in the period.
+	// picking one filters to that customer and moves the dates to cover all their
+	// journeys. Clearing the box shows everyone, for this month. The suggestions are every customer
+	// with a completed journey, whatever the dates.
 	page.customer_field = page.add_field({
 		fieldname: "customer",
 		label: __("Customer"),
 		fieldtype: "Autocomplete",
 		placeholder: __("Customer"),
-		options: [CJV_ALL_OPTION],
+		options: [],
 		default: "",
 		change() {
 			const value = (page.customer_field.get_value() || "").trim();
@@ -2874,8 +2880,13 @@ function _cjv_build_filters(page) {
 			if (customer === page.cj_state.customer) return;
 			page.cj_state.customer = customer;
 			page.cj_state.page = 1;
-			_cjv_load(page);
+			if (customer) _cjv_show_customer_dates(page, customer);
+			else _cjv_reset_to_month(page);
 		},
+	});
+	// Typing replaces the current name instead of adding to it.
+	page.customer_field.$input.on("focus click", function () {
+		setTimeout(() => this.select(), 0);
 	});
 	_cjv_refresh_customer_options(page);
 
@@ -2945,7 +2956,6 @@ function _cjv_build_filters(page) {
 }
 
 function _cjv_export_all_dialog(page) {
-	const customers = page.cj_customers || [];
 	const dialog = new frappe.ui.Dialog({
 		title: __("Export Completed Journeys"),
 		fields: [
@@ -2954,10 +2964,19 @@ function _cjv_export_all_dialog(page) {
 				fieldtype: "MultiSelectList",
 				label: __("Customers"),
 				description: __("Leave empty to export all customers."),
+				// Only customers with journeys in the dates being exported.
 				get_data: (txt) =>
-					customers
-						.filter((c) => !txt || c.toLowerCase().includes(String(txt).toLowerCase()))
-						.map((c) => ({ value: c, label: c, description: "" })),
+					frappe
+						.xcall("tnt_seal_management.tnt_seal_management.api.completed_journeys.get_filter_customers", {
+							from_date: page.cj_state.from_date || null,
+							to_date: page.cj_state.to_date || null,
+							system: page.cb_system,
+						})
+						.then((customers) =>
+							customers
+								.filter((c) => !txt || c.toLowerCase().includes(String(txt).toLowerCase()))
+								.map((c) => ({ value: c, label: c, description: "" }))
+						),
 			},
 			{
 				fieldname: "format",
@@ -2987,25 +3006,50 @@ function _cjv_export_all_dialog(page) {
 }
 
 const CJV_ALL = "All";
-// First suggestion: shown as "Customer", empty value = every customer.
-const CJV_ALL_OPTION = { label: __("Customer"), value: "" };
-
-// Reload the suggestions for the current dates; if the selected customer has
-// nothing in them, fall back to All.
+// Reload the suggestions; if the selected customer isn't among them (the page
+// switched between PCB and RECTs), fall back to All.
 function _cjv_refresh_customer_options(page) {
 	frappe.call({
 		method: "tnt_seal_management.tnt_seal_management.api.completed_journeys.get_filter_customers",
-		args: { from_date: page.cj_state.from_date || null, to_date: page.cj_state.to_date || null, system: page.cb_system },
+		args: { system: page.cb_system },
 		callback(r) {
 			const customers = r.message || [];
 			page.cj_customers = customers;
-			page.customer_field.set_data([CJV_ALL_OPTION, ...customers]);
+			page.customer_field.set_data(customers);
 			if (page.cj_state.customer && !customers.includes(page.cj_state.customer)) {
 				page.cj_state.customer = "";
 				page.cj_state.page = 1;
 				page.customer_field.set_value("");
 				_cjv_load(page);
 			}
+		},
+	});
+}
+
+// Clearing the customer goes back to the usual monthly view.
+function _cjv_reset_to_month(page) {
+	page.cj_state.period = "Monthly";
+	page.period_field.set_value("Monthly");
+	_cjv_apply_period(page);
+	_cjv_load(page);
+}
+
+// Move the dates to the customer's first and last completed journeys, then load.
+function _cjv_show_customer_dates(page, customer) {
+	frappe.call({
+		method: "tnt_seal_management.tnt_seal_management.api.completed_journeys.get_customer_journey_dates",
+		args: { customer, system: page.cb_system },
+		callback(r) {
+			// Another customer was picked while this one was loading.
+			if (customer !== page.cj_state.customer) return;
+			const { from_date, to_date } = r.message || {};
+			if (from_date && to_date) {
+				Object.assign(page.cj_state, { period: "Custom", from_date, to_date });
+				page.period_field.set_value("Custom");
+				page.from_date_field.set_value(from_date);
+				page.to_date_field.set_value(to_date);
+			}
+			_cjv_load(page);
 		},
 	});
 }
