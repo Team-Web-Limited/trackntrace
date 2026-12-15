@@ -1179,12 +1179,42 @@ def _billing_summary(group, recurring=None, tax_category=None, compound_rules=No
 		"payable_by_currency": payable_by_currency,
 	}
 
+_STATEMENT_CSS = """
+	body { font-family: sans-serif; font-size: 9px; color: #1f2937; }
+	.hdr { width: 100%; border-collapse: collapse; border-bottom: 2px solid #1e3a5f; margin-bottom: 10px; }
+	.hdr td { border: 0; padding: 0 0 6px; vertical-align: middle; }
+	.hdr .r { text-align: right; }
+	.tnt-pdf-logo { height: 46px; }
+	.ttl { font-size: 16px; font-weight: bold; color: #1e3a5f; margin: 0; }
+	.sub { font-size: 9px; color: #64748b; margin: 2px 0 0; }
+	h3 { margin: 14px 0 4px; font-size: 11px; color: #1e3a5f; } small { font-weight: normal; color: #64748b; }
+	table.j { border-collapse: collapse; width: 100%; table-layout: fixed; }
+	table.j th, table.j td { border: 1px solid #d5dde6; padding: 3px 4px; text-align: left; font-size: 8px; word-wrap: break-word; }
+	table.j th { background: #1e3a5f; color: #fff; font-weight: bold; }
+	table.j tr:nth-child(even) td { background: #f6f8fb; }
+	table.j thead { display: table-header-group; } table.j tr { page-break-inside: avoid; }
+	.tot { text-align: right; margin: 4px 0 0; font-size: 9px; }
+"""
+
+
+def _statement_header(title, subtitle=""):
+	"""Logo-and-title banner shared by the Completed Journeys PDFs."""
+	from tnt_seal_management.tnt_seal_management.api.seal_sync import _get_tnt_logo_img_tag
+
+	esc = frappe.utils.escape_html
+	return (
+		f"<table class='hdr'><tr><td>{_get_tnt_logo_img_tag()}</td>"
+		f"<td class='r'><p class='ttl'>{esc(title)}</p><p class='sub'>{esc(subtitle)}</p></td></tr></table>"
+	)
+
+
 @frappe.whitelist()
 def export_pdf(html, filename):
 	from frappe.utils.pdf import get_pdf
 
 	# Strip columns that should not appear on the exported statement.
 	html = _strip_pdf_columns(html, {"Seal Number", "Departure Card #", "Retrieval Card #"})
+	html = html.replace("<body>", "<body>" + _statement_header("Completed Journeys Statement"), 1)
 
 	options = {
 		"page-size": "A4",
@@ -1230,7 +1260,7 @@ def _strip_pdf_columns(html, drop_labels):
 
 	return str(soup)
 
-def _export_groups(from_date, to_date, system, billing, customers, billing_type=None):
+def _export_groups(from_date, to_date, system, billing, customers, billing_type=None, customer=None, search=None):
 	"""Customers with their completed journeys and summaries for an export: every
 	matching journey (not paged), limited to the ``customers`` picked (a JSON list)
 	when given."""
@@ -1239,11 +1269,11 @@ def _export_groups(from_date, to_date, system, billing, customers, billing_type=
 	_require_billing_permission()
 	picked = set(json.loads(customers)) if isinstance(customers, str) and customers else set(customers or [])
 
-	journeys = _fetch_journeys(from_date, to_date, None, system, billing, None, billing_type)
+	journeys = _fetch_journeys(from_date, to_date, customer or None, system, billing, search or None, billing_type)
 	if picked:
 		journeys = [j for j in journeys if j["customer"] in picked]
 	groups = [
-		c for c in _build_customer_groups(journeys, None, system)["customers"]
+		c for c in _build_customer_groups(journeys, customer or None, system)["customers"]
 		if c["journey_count"] and (not picked or c["customer"] in picked)
 	]
 	if not groups:
@@ -1252,12 +1282,12 @@ def _export_groups(from_date, to_date, system, billing, customers, billing_type=
 
 
 @frappe.whitelist()
-def export_all_journeys_pdf(from_date=None, to_date=None, system=None, billing=None, customers=None, filename=None, billing_type=None):
+def export_all_journeys_pdf(from_date=None, to_date=None, system=None, billing=None, customers=None, filename=None, billing_type=None, customer=None, search=None):
 	"""The same export as export_all_journeys_xlsx, as a PDF statement: one table per
 	customer with its totals."""
 	from frappe.utils.pdf import get_pdf
 
-	groups = _export_groups(from_date, to_date, system, billing, customers, billing_type)
+	groups = _export_groups(from_date, to_date, system, billing, customers, billing_type, customer, search)
 	esc = frappe.utils.escape_html
 	rects = system == "RECTS"
 
@@ -1289,19 +1319,13 @@ def export_all_journeys_pdf(from_date=None, to_date=None, system=None, billing=N
 		)
 		body.append(
 			f"<h3>{esc(c['customer'])} <small>({c['journey_count']} journeys)</small></h3>"
-			f"<table><tr>{''.join(f'<th>{esc(h)}</th>' for h in head)}</tr>{rows}</table>"
+			f"<table class='j'><thead><tr>{''.join(f'<th>{esc(h)}</th>' for h in head)}</tr></thead>{rows}</table>"
 			f"<p class='tot'>Total Cost {money(sm.get('total_cost'), cur)} &nbsp; VAT {money(sm.get('vat'), cur)} "
 			f"&nbsp; <b>Total Payable {money(sm.get('total_payable'), cur)}</b></p>"
 		)
 
-	html = f"""<html><head><style>
-		body {{ font-family: sans-serif; font-size: 8px; }}
-		h2 {{ margin: 0 0 2px; }} h3 {{ margin: 14px 0 4px; }} small {{ font-weight: normal; color: #555; }}
-		table {{ border-collapse: collapse; width: 100%; }}
-		th, td {{ border: 1px solid #ccc; padding: 3px 4px; text-align: left; }}
-		th {{ background: #eef3f8; }} .tot {{ text-align: right; margin: 4px 0 0; }}
-	</style></head><body>
-		<h2>Completed Journeys Statement</h2><p>{esc(period)}</p>{''.join(body)}
+	html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{_STATEMENT_CSS}</style></head><body>
+		{_statement_header("Completed Journeys Statement", period)}{''.join(body)}
 	</body></html>"""
 
 	frappe.local.response.filename = f"{filename or 'Completed Journeys'}.pdf"
@@ -1313,7 +1337,7 @@ def export_all_journeys_pdf(from_date=None, to_date=None, system=None, billing=N
 
 
 @frappe.whitelist()
-def export_all_journeys_xlsx(from_date=None, to_date=None, system=None, billing=None, customers=None, filename=None, billing_type=None):
+def export_all_journeys_xlsx(from_date=None, to_date=None, system=None, billing=None, customers=None, filename=None, billing_type=None, customer=None, search=None):
 	"""One Excel file with every completed journey in the period, across all
 	customers or just the ``customers`` picked (a JSON list). Not paged, unlike the
 	screen. Sheet "Journeys" lists them; sheet "Summary" has each customer's totals."""
@@ -1324,7 +1348,7 @@ def export_all_journeys_xlsx(from_date=None, to_date=None, system=None, billing=
 
 	from frappe.desk.utils import provide_binary_file
 
-	groups = _export_groups(from_date, to_date, system, billing, customers, billing_type)
+	groups = _export_groups(from_date, to_date, system, billing, customers, billing_type, customer, search)
 
 	def dt(v):
 		return frappe.utils.format_datetime(v, "dd-MM-yyyy HH:mm:ss") if v else ""

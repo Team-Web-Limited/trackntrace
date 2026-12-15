@@ -2996,6 +2996,8 @@ function _cjv_export_all_dialog(page) {
 				system: page.cb_system,
 				billing: st.billing || "",
 				billing_type: st.billing_type || "",
+				customer: st.customer || "",
+				search: st.search || "",
 				customers: JSON.stringify(values.customers || []),
 				filename: `Completed Journeys - ${st.from_date || ""} to ${st.to_date || ""}`,
 			});
