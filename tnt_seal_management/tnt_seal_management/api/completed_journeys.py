@@ -454,7 +454,7 @@ def _fetch_journeys(from_date, to_date, customer, system=None, billing=None, sea
 	words = (search or "").lower().split()
 	if words:
 		keys = (
-			"name", "customer", "container_number", "origin", "destination", "seal_number", "file_number",
+			"name", "customer", "container_number", "vehicle_plate_number", "origin", "destination", "seal_number", "file_number",
 			"contact_person_name", "sales_person_name", "tagging_operator_name", "sales_order_reference",
 			"departure_card_number", "retrieval_card_number",
 		)

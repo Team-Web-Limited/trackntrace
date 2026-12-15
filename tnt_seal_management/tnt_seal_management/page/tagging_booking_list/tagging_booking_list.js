@@ -85,7 +85,7 @@ function _build_tagging_booking_page(page) {
 				<div class="tb-toolbar">
 					<div class="tb-toolbar-top">
 						<label class="tb-field tb-search-inline">
-							<input class="tb-search" type="search" placeholder="${__("Booking, client, location or contact")}">
+							<input class="tb-search" type="search" placeholder="${__("Booking, client, location, contact or vehicle reg.")}">
 						</label>
 
 						<div class="tb-filter-dropdown">

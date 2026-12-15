@@ -300,6 +300,20 @@ def _build_booking_filters(
 			["contact_person_name", "like", search_text],
 			["contact_person_phone", "like", search_text],
 		]
+		# Vehicle registration number: the booking only links the Vehicle, whose name is
+		# either a VEH- id (registration on the record) or the plate itself.
+		plates = frappe.get_all("Vehicle", filters={"registration_number": ["like", search_text]}, pluck="name")
+		vehicle_or = [["vehicle", "like", search_text]]
+		if plates:
+			vehicle_or.append(["vehicle", "in", plates])
+		booked = frappe.get_all(
+			"Tagging Booking Vehicle",
+			filters={"parenttype": "Tagging Booking"},
+			or_filters=vehicle_or,
+			pluck="parent",
+		)
+		if booked:
+			or_filters.append(["name", "in", list(set(booked))])
 
 	filters = list(base_filters)
 	if status and status != "All":
