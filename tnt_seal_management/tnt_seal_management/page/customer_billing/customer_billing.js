@@ -3766,31 +3766,18 @@ function _cjv_export_pdf(page, idx) {
 	const c = (page.cj_data.customers || [])[idx];
 	if (!c) return;
 
-	const $cardClone = $(page.body).find(`#cj-card-${idx}`).clone();
-	$cardClone.find(".cj-col-select, .cj-selection-bar, .cj-col-seal, .cj-col-departure, .cj-col-retrieval").remove();
-	const cardHtml = $cardClone.prop("outerHTML");
-	const from_date_str = page.cj_state.from_date ? frappe.datetime.str_to_user(page.cj_state.from_date) : "";
-	const to_date_str = page.cj_state.to_date ? frappe.datetime.str_to_user(page.cj_state.to_date) : "";
-	let date_range = from_date_str && to_date_str ? `${from_date_str} to ${to_date_str}` : (from_date_str || to_date_str);
-	if (!date_range) date_range = frappe.datetime.str_to_user(frappe.datetime.get_today());
-
-	const html = `
-		<html>
-			<head>
-				<title>${frappe.utils.escape_html(c.customer)} — ${__("Completed Journeys")}</title>
-				<style>${_cjv_print_styles()}</style>
-			</head>
-			<body>
-				<h2>${frappe.utils.escape_html(c.customer)}</h2>
-				<p class="cj-print-meta">${__("Completed Journeys Statement")} — ${date_range}</p>
-				${cardHtml}
-			</body>
-		</html>
-	`;
-
-	open_url_post("/api/method/tnt_seal_management.tnt_seal_management.api.completed_journeys.export_pdf", {
-		html: html,
-		filename: `${c.customer} - Completed Journeys`
+	// Rendered server-side (same statement as the all-customers PDF), limited to this customer.
+	const st = page.cj_state;
+	open_url_post("/api/method/tnt_seal_management.tnt_seal_management.api.completed_journeys.export_all_journeys_pdf", {
+		from_date: st.from_date || "",
+		to_date: st.to_date || "",
+		system: page.cb_system,
+		billing: st.billing || "",
+		billing_type: st.billing_type || "",
+		customer: st.customer || "",
+		search: st.search || "",
+		customers: JSON.stringify([c.customer]),
+		filename: `${c.customer} - Completed Journeys`,
 	});
 }
 

@@ -1325,7 +1325,7 @@ def export_all_journeys_pdf(from_date=None, to_date=None, system=None, billing=N
 		)
 
 	html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{_STATEMENT_CSS}</style></head><body>
-		{_statement_header("Completed Journeys Statement", period)}{''.join(body)}
+		{_statement_header(groups[0]["customer"] if len(groups) == 1 else "Completed Journeys Statement", ("Completed Journeys Statement — " + period) if len(groups) == 1 else period)}{''.join(body)}
 	</body></html>"""
 
 	frappe.local.response.filename = f"{filename or 'Completed Journeys'}.pdf"
@@ -1389,9 +1389,21 @@ def export_all_journeys_xlsx(from_date=None, to_date=None, system=None, billing=
 			num(sm.get("total_cost")), num(sm.get("vat")), num(sm.get("total_payable")),
 		])
 
+	from openpyxl.styles import Alignment, PatternFill
+
+	head_font = Font(name="Calibri", bold=True, color="FFFFFF")
+	head_fill = PatternFill("solid", fgColor="1E3A5F")
 	for sheet in (ws, ss):
 		for cell in sheet[1]:
-			cell.font = bold
+			cell.font = head_font
+			cell.fill = head_fill
+			cell.alignment = Alignment(vertical="center", wrap_text=True)
+		sheet.freeze_panes = "A2"
+		sheet.auto_filter.ref = sheet.dimensions
+		for row in sheet.iter_rows(min_row=2):
+			for cell in row:
+				if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+					cell.number_format = "#,##0.00" if isinstance(cell.value, float) else "0"
 		for col in sheet.columns:
 			width = max((len(str(cell.value)) for cell in col if cell.value), default=0)
 			sheet.column_dimensions[col[0].column_letter].width = min(width + 3, 40)
@@ -1441,6 +1453,18 @@ def export_xlsx(data, filename):
 		):
 			for cell in row:
 				cell.font = bold_font
+
+	from openpyxl.styles import PatternFill
+
+	for row in ws.iter_rows(min_row=1, max_row=ws.max_row):
+		if row[0].value == "Journey":
+			for cell in row:
+				cell.font = Font(name="Calibri", bold=True, color="FFFFFF")
+				cell.fill = PatternFill("solid", fgColor="1E3A5F")
+			ws.freeze_panes = ws.cell(row=row[0].row + 1, column=1)
+		for cell in row[1:]:
+			if isinstance(cell.value, float):
+				cell.number_format = "#,##0.00"
 
 	# Auto-fit column widths (approximate)
 	for col in ws.columns:
