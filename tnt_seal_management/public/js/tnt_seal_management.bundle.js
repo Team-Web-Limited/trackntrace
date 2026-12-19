@@ -354,10 +354,24 @@ window.tnt_render_custody_seals = function (frm, custody_type, title) {
 						</tr></thead>
 						<tbody>${tr}</tbody>
 					</table>
+				</div>
+				<div class="tnt-cs-pager" style="display:flex; align-items:center; justify-content:flex-end; gap:10px;">
+					<span class="text-muted tnt-cs-range"></span>
+					<button class="btn btn-xs btn-default tnt-cs-prev">${__("Previous")}</button>
+					<button class="btn btn-xs btn-default tnt-cs-next">${__("Next")}</button>
 				</div>`);
-			// Picks stay ticked while the search changes, so several searches can be combined.
+			// Every row is rendered and only the current page of search matches is shown,
+			// so searching and picking work across all pages.
+			const PAGE_LENGTH = 100;
+			let page = 0;
+			const $rows = () => $body.find(".tnt-cs-row");
+			const matches = () => {
+				const q = String($body.find(".tnt-cs-search").val() || "").trim().toLowerCase();
+				return $rows().filter((_i, el) => !q || el.dataset.search.includes(q));
+			};
+			// Picks stay ticked while the search or page changes, so several searches can be combined.
 			const $picks = () => $body.find(".tnt-cs-pick");
-			const shownPicks = () => $body.find(".tnt-cs-row:visible .tnt-cs-pick");
+			const shownPicks = () => $rows().filter((_i, el) => el.style.display !== "none").find(".tnt-cs-pick");
 			const refreshSelected = () => {
 				const n_picked = $picks().filter(":checked").length;
 				$body.find(".tnt-cs-selected").text(__("{0} selected", [n_picked]));
@@ -366,7 +380,28 @@ window.tnt_render_custody_seals = function (frm, custody_type, title) {
 				const shown = shownPicks();
 				$body.find(".tnt-cs-all").prop("checked", !!shown.length && shown.filter(":checked").length === shown.length);
 			};
-			$body.on("change", ".tnt-cs-pick", refreshSelected);
+			const showPage = () => {
+				const $found = matches();
+				const pages = Math.max(1, Math.ceil($found.length / PAGE_LENGTH));
+				page = Math.min(Math.max(page, 0), pages - 1);
+				const start = page * PAGE_LENGTH;
+				$rows().css("display", "none");
+				$found.slice(start, start + PAGE_LENGTH).css("display", "");
+				$body.find(".tnt-cs-pager").toggle($found.length > PAGE_LENGTH);
+				$body.find(".tnt-cs-range").text(
+					__("{0}-{1} of {2} (page {3} of {4})", [start + 1, Math.min(start + PAGE_LENGTH, $found.length), $found.length, page + 1, pages])
+				);
+				$body.find(".tnt-cs-prev").prop("disabled", page === 0);
+				$body.find(".tnt-cs-next").prop("disabled", page >= pages - 1);
+				refreshSelected();
+			};
+			showPage();
+			$body.find(".tnt-cs-prev, .tnt-cs-next").on("click", function () {
+				page += $(this).hasClass("tnt-cs-next") ? 1 : -1;
+				showPage();
+				$body.find(".tnt-cs-search")[0].scrollIntoView({ block: "center" });
+			});
+			$body.off("change", ".tnt-cs-pick").on("change", ".tnt-cs-pick", refreshSelected);
 			$body.find(".tnt-cs-all").on("change", function () {
 				shownPicks().prop("checked", this.checked);
 				refreshSelected();
@@ -376,13 +411,13 @@ window.tnt_render_custody_seals = function (frm, custody_type, title) {
 				$body.find(".tnt-cs-n").val("");
 				refreshSelected();
 			});
-			// Typing a number ticks that many seals from the top of those shown: only
-			// ones in stock, Available, not on a journey and not awaiting approval.
+			// Typing a number ticks that many seals from the top of those matching the
+			// search, across pages: only ones in stock, Available, not on a journey and not awaiting approval.
 			$body.find(".tnt-cs-n").on("input", function () {
 				const n = cint($(this).val());
 				$picks().prop("checked", false);
 				if (n > 0) {
-					const free = $body.find(".tnt-cs-row:visible").filter((_i, el) => el.dataset.free === "1");
+					const free = matches().filter((_i, el) => el.dataset.free === "1");
 					if (n > free.length) {
 						frappe.show_alert({ message: __("Only {0} seal(s) are available to select.", [free.length]), indicator: "orange" });
 					}
@@ -391,15 +426,11 @@ window.tnt_render_custody_seals = function (frm, custody_type, title) {
 				refreshSelected();
 			});
 			$body.find(".tnt-cs-search").on("input", function () {
-				const q = String($(this).val() || "").trim().toLowerCase();
-				let shown = 0;
-				$body.find(".tnt-cs-row").each((_i, el) => {
-					const hit = !q || el.dataset.search.includes(q);
-					el.style.display = hit ? "" : "none";
-					if (hit) shown++;
-				});
+				const shown = matches().length;
+				const q = String($(this).val() || "").trim();
 				$body.find(".tnt-cs-count").text(q ? __("{0} of {1} seal(s)", [shown, rows.length]) : __("{0} seal(s)", [rows.length]));
-				refreshSelected();
+				page = 0;
+				showPage();
 			});
 			$body.find(".tnt-cs-transfer").on("click", () => {
 				// dataset, not .data(): jQuery turns digit-only seal names into numbers.
