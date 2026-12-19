@@ -191,7 +191,7 @@ function _build_tagging_booking_page(page) {
 		$(page.body).find(".tb-filter-menu, .tb-report-menu").removeClass("open");
 	});
 
-	$(page.body).on("click", ".tb-clear-btn", () => _clear_tagging_booking_filters(page));
+	$(page.body).on("click", ".tb-clear-btn:not(.tb-report-btn)", () => _clear_tagging_booking_filters(page));
 
 	$(page.body).on("click", ".tb-booking-row", function () {
 		const name = $(this).data("name");
